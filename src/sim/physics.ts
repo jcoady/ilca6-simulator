@@ -119,6 +119,9 @@ export function createInitialPlayerState(wind: WindState): PlayerBoatState {
     autoTackTargetSignedTwa: null,
     crossedStartPreGun: false,
     startedCleanly: false,
+    markApexCleared: false,
+    wrongSideMark: false,
+    roundingFeedback: null,
     trail: [{ x: 18, y: -62 }],
   };
 }
@@ -128,9 +131,8 @@ export function createDropBesideLeaderState(
   wind: WindState,
   t: number
 ): PlayerBoatState {
-  // Drop 12m to windward/starboard-abeam of #1 ghost boat, matched to its leg and heading
+  // Drop 11m to starboard-abeam of #1 ghost boat, matched to its leg and heading
   const hdgRad = degToRad(leader.hdg);
-  // Perpendicular to leader's heading (to starboard/right by 11m and slightly astern by 4m)
   const perpX = Math.cos(hdgRad);
   const perpY = -Math.sin(hdgRad);
   const x = leader.x + perpX * 11 - Math.sin(hdgRad) * 3;
@@ -139,7 +141,6 @@ export function createDropBesideLeaderState(
   const dtl = getDistanceToStartLine(x, y, COURSE);
   const startedCleanly = t >= 0 && leader.leg >= 1;
 
-  // Compute safe tack heading aligned with leader
   const signedTwa = getSignedTwa(wind.twd, leader.hdg);
   void signedTwa;
 
@@ -159,6 +160,9 @@ export function createDropBesideLeaderState(
     autoTackTargetSignedTwa: null,
     crossedStartPreGun: false,
     startedCleanly,
+    markApexCleared: false,
+    wrongSideMark: false,
+    roundingFeedback: null,
     trail: [{ x, y }],
   };
 }
@@ -197,7 +201,6 @@ export function stepPlayerBoat(
     const absTwa = Math.abs(currentSignedTwa);
     const sign = currentSignedTwa >= 0 ? 1 : -1;
 
-    // Mirror to opposite tack: if upwind (<95°) mirror at least optimal upwind angle; if downwind mirror at least optimal downwind
     let mirrorMag = absTwa;
     if (absTwa < 95) {
       mirrorMag = clamp(absTwa, getOptimalUpwindTwa(wind.tws) - 2, 70);
@@ -249,13 +252,19 @@ export function stepPlayerBoat(
   const nextX = prev.x + speedMps * Math.sin(hdgRad) * dt;
   const nextY = prev.y + speedMps * Math.cos(hdgRad) * dt;
 
-  // Start / OCS & Leg Progression logic
+  // Start / OCS & Leg Progression logic with strict side-of-mark & exit-plane checks
   let leg = prev.leg;
   let isOcs = prev.isOcs;
   let crossedStartPreGun = prev.crossedStartPreGun;
   let startedCleanly = prev.startedCleanly;
   let gateChoice = prev.gateChoice;
   let finishedAt = prev.finishedAt;
+  let markApexCleared = prev.markApexCleared;
+  let wrongSideMark = prev.wrongSideMark;
+  let roundingFeedback =
+    prev.roundingFeedback && t < prev.roundingFeedback.expiresAt
+      ? prev.roundingFeedback
+      : null;
 
   const prevDtl = getDistanceToStartLine(prev.x, prev.y, course);
   const nextDtl = getDistanceToStartLine(nextX, nextY, course);
@@ -263,6 +272,8 @@ export function stepPlayerBoat(
   if (t < 0) {
     // Pre-start window
     leg = 0;
+    markApexCleared = false;
+    wrongSideMark = false;
     if (nextDtl < 0) {
       crossedStartPreGun = true;
       isOcs = true;
@@ -275,56 +286,181 @@ export function stepPlayerBoat(
     // Race gun has fired (t >= 0)
     if (leg === 0) {
       if (isOcs) {
-        // Must dip back behind start line (nextDtl >= 0) to clear OCS
         if (nextDtl >= 0) {
           isOcs = false;
           crossedStartPreGun = false;
         }
       } else if (prevDtl >= 0 && nextDtl < 0) {
-        // Clean start across the line!
         const betweenEnds =
           nextX >= course.pinEnd.x - 12 && nextX <= course.rcBoat.x + 12;
         if (betweenEnds) {
           startedCleanly = true;
           leg = 1;
+          markApexCleared = false;
+          wrongSideMark = false;
         }
       } else if (!startedCleanly && nextDtl < -2) {
-        // Was already ahead of the line at t=0 without dipping back
         if (crossedStartPreGun) {
           isOcs = true;
         } else {
-          // Started just slightly after gun
           startedCleanly = true;
           leg = 1;
+          markApexCleared = false;
+          wrongSideMark = false;
         }
       }
     }
 
-    // Course leg transitions
+    // Course leg transitions (actual mark rounding, NOT yellow outer zone radius)
     if (leg === 1) {
+      // Mark 1 (Port rounding): pass windward (north) of M1 and exit onto Offset (west) side
       const dM1 = dist2D(nextX, nextY, course.mark1.x, course.mark1.y);
-      if (dM1 <= 20 && nextY >= course.mark1.y - 12) {
+      if (dM1 <= 30) {
+        if (nextY >= course.mark1.y + 1.5) {
+          markApexCleared = true;
+          wrongSideMark = false;
+        } else if (
+          !markApexCleared &&
+          prev.x >= course.mark1.x - 0.5 &&
+          nextX < course.mark1.x - 0.5 &&
+          nextY < course.mark1.y
+        ) {
+          wrongSideMark = true;
+          roundingFeedback = {
+            type: 'WRONG_SIDE',
+            message: 'WRONG SIDE · LEAVE M1 TO PORT',
+            expiresAt: t + 3.2,
+          };
+        }
+      } else if (nextY < course.mark1.y - 25) {
+        markApexCleared = false;
+      }
+
+      if (markApexCleared && nextX <= course.mark1.x - 1.5 && dM1 <= 34) {
         leg = 2;
+        markApexCleared = false;
+        wrongSideMark = false;
+        roundingFeedback = {
+          type: 'ROUNDED',
+          message: 'ROUNDED MARK 1',
+          expiresAt: t + 3.2,
+        };
       }
     } else if (leg === 2) {
+      // Offset Mark (Port rounding): pass windward/outside (north/west) and exit leeward (south)
       const dOff = dist2D(nextX, nextY, course.offsetMark.x, course.offsetMark.y);
-      if (dOff <= 18) {
+      if (dOff <= 28) {
+        if (
+          nextY >= course.offsetMark.y + 1.0 ||
+          (prev.y >= course.offsetMark.y - 0.5 && nextX <= course.offsetMark.x - 1.5)
+        ) {
+          markApexCleared = true;
+          wrongSideMark = false;
+        } else if (
+          !markApexCleared &&
+          prev.x >= course.offsetMark.x - 0.5 &&
+          nextX < course.offsetMark.x - 0.5 &&
+          nextY < course.offsetMark.y - 0.5
+        ) {
+          wrongSideMark = true;
+          roundingFeedback = {
+            type: 'WRONG_SIDE',
+            message: 'WRONG SIDE · LEAVE OFFSET TO PORT',
+            expiresAt: t + 3.2,
+          };
+        }
+      }
+
+      if (
+        markApexCleared &&
+        nextY <= course.offsetMark.y - 2.0 &&
+        nextX <= course.offsetMark.x + 2.5 &&
+        dOff <= 32
+      ) {
         leg = 3;
+        markApexCleared = false;
+        wrongSideMark = false;
+        roundingFeedback = {
+          type: 'ROUNDED',
+          message: 'ROUNDED OFFSET',
+          expiresAt: t + 3.2,
+        };
       }
     } else if (leg === 3) {
+      // Leeward Gate: sail down through the gate opening, curve leeward/outside chosen mark, and exit north
       const dL = dist2D(nextX, nextY, course.gateLeft.x, course.gateLeft.y);
       const dR = dist2D(nextX, nextY, course.gateRight.x, course.gateRight.y);
-      if (dL <= 18) {
-        gateChoice = 'L';
-        leg = 4;
-      } else if (dR <= 18) {
-        gateChoice = 'R';
-        leg = 4;
+
+      if (prev.y > course.gateLeft.y - 1.5 && nextY <= course.gateLeft.y - 1.5) {
+        if (nextX >= course.gateLeft.x - 1.5 && nextX <= course.gateRight.x + 1.5) {
+          markApexCleared = true;
+          wrongSideMark = false;
+          gateChoice = dL <= dR ? 'L' : 'R';
+        } else if (dL <= 24 || dR <= 24) {
+          wrongSideMark = true;
+          roundingFeedback = {
+            type: 'WRONG_SIDE',
+            message: 'WRONG SIDE · ENTER THROUGH GATE',
+            expiresAt: t + 3.2,
+          };
+        }
+      }
+
+      if (markApexCleared) {
+        gateChoice = dL <= dR ? 'L' : 'R';
+        if (
+          gateChoice === 'L' &&
+          nextX <= course.gateLeft.x - 1.5 &&
+          nextY >= course.gateLeft.y + 1.0 &&
+          dL <= 30
+        ) {
+          leg = 4;
+          markApexCleared = false;
+          wrongSideMark = false;
+          roundingFeedback = {
+            type: 'ROUNDED',
+            message: 'ROUNDED GATE L',
+            expiresAt: t + 3.2,
+          };
+        } else if (
+          gateChoice === 'R' &&
+          nextX >= course.gateRight.x + 1.5 &&
+          nextY >= course.gateRight.y + 1.0 &&
+          dR <= 30
+        ) {
+          leg = 4;
+          markApexCleared = false;
+          wrongSideMark = false;
+          roundingFeedback = {
+            type: 'ROUNDED',
+            message: 'ROUNDED GATE R',
+            expiresAt: t + 3.2,
+          };
+        }
       }
     } else if (leg === 4) {
+      // Finish Line: Mark 1 (0, 470) to Finish Pin (64, 470), course side -> beyond
       if (hasCrossedFinishLine(prev.x, prev.y, nextX, nextY, course)) {
         leg = 5;
         finishedAt = t;
+        wrongSideMark = false;
+        roundingFeedback = {
+          type: 'ROUNDED',
+          message: 'FINISHED RACE',
+          expiresAt: t + 5.0,
+        };
+      } else if (
+        prev.y < course.mark1.y &&
+        nextY >= course.mark1.y &&
+        (nextX < course.mark1.x || nextX > course.finishPin.x) &&
+        dist2D(nextX, nextY, (course.mark1.x + course.finishPin.x) * 0.5, course.mark1.y) < 70
+      ) {
+        wrongSideMark = true;
+        roundingFeedback = {
+          type: 'WRONG_SIDE',
+          message: 'OUTSIDE FINISH LINE',
+          expiresAt: t + 3.2,
+        };
       }
     }
   }
@@ -351,6 +487,9 @@ export function stepPlayerBoat(
     autoTackTargetSignedTwa,
     crossedStartPreGun,
     startedCleanly,
+    markApexCleared,
+    wrongSideMark,
+    roundingFeedback,
     trail,
   };
 }

@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, RotateCcw, Navigation } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, RotateCcw, Navigation } from 'lucide-react';
 import { HudTelemetry, RaceLeg } from '../types/regatta';
 
 interface VakarosHudProps {
@@ -99,6 +99,25 @@ export const VakarosHud: React.FC<VakarosHudProps> = ({
           <span className="text-[11px] font-medium text-rose-300">
             {isPreStart ? 'Bear away' : 'Dip back'}
           </span>
+        </div>
+      )}
+
+      {/* Mark Rounding Status Banner (ROUNDED / WRONG SIDE) */}
+      {telemetry.roundingFeedback && (
+        <div
+          role="status"
+          className={`px-4 py-1.5 border-b flex items-center gap-2 font-mono text-xs font-bold tracking-wide ${
+            telemetry.roundingFeedback.type === 'ROUNDED'
+              ? 'bg-emerald-950/85 border-emerald-500/40 text-emerald-200'
+              : 'bg-amber-950/90 border-amber-500/50 text-amber-200'
+          }`}
+        >
+          {telemetry.roundingFeedback.type === 'ROUNDED' ? (
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          ) : (
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          )}
+          <span className="truncate">{telemetry.roundingFeedback.message}</span>
         </div>
       )}
 

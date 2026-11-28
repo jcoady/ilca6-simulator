@@ -48,10 +48,19 @@ export interface GhostBoatTrack {
   frames: BoatState[];
 }
 
+export interface RoundingFeedback {
+  type: 'ROUNDED' | 'WRONG_SIDE';
+  message: string;
+  expiresAt: number;
+}
+
 export interface PlayerBoatState extends BoatState {
   autoTackTargetSignedTwa: number | null;
   crossedStartPreGun: boolean;
   startedCleanly: boolean;
+  markApexCleared: boolean;
+  wrongSideMark: boolean;
+  roundingFeedback: RoundingFeedback | null;
   trail: Point2D[];
 }
 
@@ -74,6 +83,7 @@ export interface HudTelemetry {
   dtl: number; // Distance to start line in meters (+ behind line, - ahead / OCS)
   isOcs: boolean;
   inDirtyAir: boolean;
+  roundingFeedback: RoundingFeedback | null;
   rank: number;
   totalBoats: number;
   leg: RaceLeg;

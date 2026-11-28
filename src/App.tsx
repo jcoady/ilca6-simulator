@@ -393,6 +393,10 @@ export default function App() {
     dtl,
     isOcs: player.isOcs,
     inDirtyAir: player.inDirtyAir,
+    roundingFeedback:
+      player.roundingFeedback && raceTime < player.roundingFeedback.expiresAt
+        ? player.roundingFeedback
+        : null,
     rank: playerRank,
     totalBoats: ghosts.length + 1,
     leg: player.leg,

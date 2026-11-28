@@ -88,8 +88,7 @@ export function getBoatCourseScore(boat: BoatState, wind: WindState, course: Cou
 }
 
 /**
- * Checks whether a boat crossed the Mark 1 finish line from below (south -> north)
- * between Mark 1 and Finish Pin.
+ * Checks whether a boat crossed the Mark 1 -> Finish Pin line segment from the course side (south -> north).
  */
 export function hasCrossedFinishLine(
   prevX: number,
@@ -100,11 +99,66 @@ export function hasCrossedFinishLine(
 ): boolean {
   const fy = course.mark1.y;
   if (prevY < fy && nextY >= fy) {
-    const t = (fy - prevY) / (nextY - prevY);
+    const dy = nextY - prevY;
+    if (dy <= 0) return false;
+    const t = (fy - prevY) / dy;
     const crossX = prevX + (nextX - prevX) * t;
-    const minX = Math.min(course.mark1.x, course.finishPin.x) - 4;
-    const maxX = Math.max(course.mark1.x, course.finishPin.x) + 4;
+    const minX = Math.min(course.mark1.x, course.finishPin.x);
+    const maxX = Math.max(course.mark1.x, course.finishPin.x);
     return crossX >= minX && crossX <= maxX;
   }
   return false;
 }
+
+/**
+ * Computes a smooth tangential heading around a mark buoy at `clearanceRadius` (~5-8m).
+ * direction:
+ *   'PORT'      = leave mark on port (left) -> counter-clockwise orbit
+ *   'STARBOARD' = leave mark on starboard (right) -> clockwise orbit
+ */
+export function computeTangentialRoundingHeading(
+  bx: number,
+  by: number,
+  mark: Point2D,
+  direction: 'PORT' | 'STARBOARD',
+  clearanceRadius: number
+): number {
+  const dx = bx - mark.x;
+  const dy = by - mark.y;
+  const d = Math.hypot(dx, dy);
+
+  if (d < 0.01) {
+    return direction === 'PORT' ? 90 : 270;
+  }
+
+  const ux = dx / d;
+  const uy = dy / d;
+
+  // Unit tangent vector around mark in desired rounding direction
+  // Compass coords (+X East, +Y North): CCW (PORT) = (-uy, ux), CW (STARBOARD) = (uy, -ux)
+  const txDir = direction === 'PORT' ? -uy : uy;
+  const tyDir = direction === 'PORT' ? ux : -ux;
+
+  if (d > clearanceRadius * 1.45) {
+    // Exact geometric tangent point on the clearance circle from boat position
+    const ratio = Math.min(0.99, clearanceRadius / d);
+    const cosA = ratio;
+    const sinA = Math.sqrt(1 - ratio * ratio);
+
+    const tanX = mark.x + clearanceRadius * (ux * cosA + txDir * sinA);
+    const tanY = mark.y + clearanceRadius * (uy * cosA + tyDir * sinA);
+
+    const aimDx = tanX - bx;
+    const aimDy = tanY - by;
+    const deg = (Math.atan2(aimDx, aimDy) * 180) / Math.PI;
+    return ((deg % 360) + 360) % 360;
+  }
+
+  // Orbit along the clearance circle with gentle radial correction toward clearanceRadius
+  const radErr = Math.max(-0.7, Math.min(0.7, (d - clearanceRadius) / clearanceRadius));
+  const steerX = txDir - ux * radErr * 0.85;
+  const steerY = tyDir - uy * radErr * 0.85;
+  const deg = (Math.atan2(steerX, steerY) * 180) / Math.PI;
+  return ((deg % 360) + 360) % 360;
+}
+

@@ -6,7 +6,11 @@ import {
   RaceLeg,
   WindState,
 } from '../types/regatta';
-import { COURSE } from './course';
+import {
+  computeTangentialRoundingHeading,
+  COURSE,
+  hasCrossedFinishLine,
+} from './course';
 import {
   bearingDeg,
   clamp,
@@ -18,6 +22,7 @@ import {
   lerpAngle,
   normalize360,
   normalizeSigned180,
+  radToDeg,
 } from './math';
 import {
   checkDirtyAirForBoat,
@@ -78,12 +83,14 @@ interface GhostAgentInternal {
   sailNumber: string;
   skillTier: number; // 0..1 (1 = top elite, 0 = mid/back pack)
   speedFactor: number;
+  roundingRadius: number; // 5.5m to 7.8m clearance around mark center
   startX: number; // target line X position [-82, +82]
   startDelay: number; // 0.3s to 4.2s after gun
   preferredSide: -1 | 1; // -1 = left side of course, +1 = right side
   tackSign: -1 | 1; // +1 = STBD, -1 = PORT
   tackCooldown: number;
   gateChoice: 'L' | 'R';
+  markApexCleared: boolean;
   x: number;
   y: number;
   hdg: number;
@@ -96,47 +103,41 @@ interface GhostAgentInternal {
 
 function chooseUpwindHeading(
   agent: GhostAgentInternal,
-  targetMark: Point2D,
+  targetPoint: Point2D,
   wind: WindState,
   dt: number
 ): number {
   agent.tackCooldown = Math.max(0, agent.tackCooldown - dt);
   const optTwa = getOptimalUpwindTwa(wind.tws);
 
-  const dx = targetMark.x - agent.x;
-  const dy = targetMark.y - agent.y;
-  const brgToMark = bearingDeg(agent.x, agent.y, targetMark.x, targetMark.y);
-  const signedMarkAngle = normalizeSigned180(wind.twd - brgToMark);
+  const dx = targetPoint.x - agent.x;
+  const dy = targetPoint.y - agent.y;
+  const brgToTarget = bearingDeg(agent.x, agent.y, targetPoint.x, targetPoint.y);
+  const signedTargetAngle = normalizeSigned180(wind.twd - brgToTarget);
 
-  // Layline check: if mark is beyond layline angle (e.g. |signedMarkAngle| >= optTwa - 1)
-  if (Math.abs(signedMarkAngle) >= optTwa - 1.5 && dy > 10) {
-    // Tack onto layline toward mark
-    const desiredSign: -1 | 1 = signedMarkAngle > 0 ? 1 : -1;
+  // Layline check: if target is beyond layline angle
+  if (Math.abs(signedTargetAngle) >= optTwa - 1.5 && dy > 6) {
+    const desiredSign: -1 | 1 = signedTargetAngle > 0 ? 1 : -1;
     if (agent.tackSign !== desiredSign && agent.tackCooldown <= 0) {
       agent.tackSign = desiredSign;
       agent.tackCooldown = 14;
     }
-    // Direct sail to mark if well past layline
-    if (Math.abs(signedMarkAngle) > optTwa + 6) {
-      return brgToMark;
+    if (Math.abs(signedTargetAngle) > optTwa + 5) {
+      return brgToTarget;
     }
   } else if (dy > 45 && agent.tackCooldown <= 0) {
-    // Tactical shift + side preference decisions
     const shiftDeg = wind.shift;
     const isHeaderOnStbd = shiftDeg < -2.5;
     const isHeaderOnPort = shiftDeg > 2.5;
 
     const boundX = 155;
     if (agent.x < -boundX && agent.tackSign === 1) {
-      // Sailing left on STBD, hit boundary -> tack to PORT
       agent.tackSign = -1;
       agent.tackCooldown = 18;
     } else if (agent.x > boundX && agent.tackSign === -1) {
-      // Sailing right on PORT, hit boundary -> tack to STBD
       agent.tackSign = 1;
       agent.tackCooldown = 18;
     } else if (agent.skillTier > 0.55) {
-      // Smarter boats tack on headers when shift > threshold
       if (agent.tackSign === 1 && isHeaderOnStbd && dx > -40) {
         agent.tackSign = -1;
         agent.tackCooldown = 26;
@@ -151,8 +152,8 @@ function chooseUpwindHeading(
         }
       }
     }
-  } else if (dy <= 10 && Math.abs(dx) > 12) {
-    return brgToMark;
+  } else if (dy <= 6 && Math.abs(dx) > 10) {
+    return brgToTarget;
   }
 
   return normalize360(wind.twd - agent.tackSign * optTwa);
@@ -160,23 +161,22 @@ function chooseUpwindHeading(
 
 function chooseDownwindHeading(
   agent: GhostAgentInternal,
-  gateTarget: Point2D,
+  gateEntryPoint: Point2D,
   wind: WindState,
   dt: number
 ): number {
   agent.tackCooldown = Math.max(0, agent.tackCooldown - dt);
   const optDownTwa = getOptimalDownwindTwa(wind.tws);
-  const brgToGate = bearingDeg(agent.x, agent.y, gateTarget.x, gateTarget.y);
-  const distToGate = dist2D(agent.x, agent.y, gateTarget.x, gateTarget.y);
+  const brgToGate = bearingDeg(agent.x, agent.y, gateEntryPoint.x, gateEntryPoint.y);
+  const distToGate = dist2D(agent.x, agent.y, gateEntryPoint.x, gateEntryPoint.y);
 
-  // Near the gate (< 75m), sail directly toward gate rounding entry
-  if (distToGate < 75) {
+  // Near the gate (< 65m), sail directly toward gate-opening entry tangent
+  if (distToGate < 65) {
     return brgToGate;
   }
 
   const signedGateAngle = normalizeSigned180(wind.twd - brgToGate);
   if (Math.abs(signedGateAngle) < optDownTwa - 2 && agent.tackCooldown <= 0) {
-    // Gybe onto downwind layline toward gate
     const desiredSign: -1 | 1 = signedGateAngle > 0 ? 1 : -1;
     if (agent.tackSign !== desiredSign) {
       agent.tackSign = desiredSign;
@@ -200,19 +200,18 @@ export function generateGhostFleet(course: CourseConfig = COURSE): GhostBoatTrac
   const totalSteps = Math.round((SIM_END_TIME - SIM_START_TIME) / SIM_DT) + 1;
 
   const agents: GhostAgentInternal[] = SAIL_NUMBERS.map((sailNumber, idx) => {
-    // Spread skill tier smoothly so there's a competitive lead pack and realistic depth
     const skillTier = clamp(1 - idx / 24 + (rand() - 0.5) * 0.14, 0.08, 1.0);
-    const speedFactor = 0.945 + skillTier * 0.075; // 0.945 to 1.020 polar multiplier
+    const speedFactor = 0.945 + skillTier * 0.075;
+    // Realistic 5.5m - 7.8m mark clearance so boats round closely without stacking identically
+    const roundingRadius = 5.5 + (1 - skillTier) * 1.4 + rand() * 0.9;
 
-    // Distribute start line positions evenly across [-84, +84] with small jitter
     const baseLineX = -80 + (idx / 24) * 160 + (rand() - 0.5) * 9;
     const startX = clamp(baseLineX, -86, 86);
     const startDelay = 0.25 + (1 - skillTier) * 2.8 + rand() * 1.1;
 
-    // Initial pre-start position at t = -45s: staged 40-75m below line
     const initY = -42 - rand() * 32;
     const initX = clamp(startX + (rand() - 0.5) * 24, -105, 105);
-    const initTack: -1 | 1 = rand() > 0.35 ? 1 : -1; // Mostly starboard tack pre-start
+    const initTack: -1 | 1 = rand() > 0.35 ? 1 : -1;
 
     const wind0 = getWindAt(SIM_START_TIME);
     const initHdg = normalize360(wind0.twd - initTack * 48);
@@ -222,12 +221,14 @@ export function generateGhostFleet(course: CourseConfig = COURSE): GhostBoatTrac
       sailNumber,
       skillTier,
       speedFactor,
+      roundingRadius,
       startX,
       startDelay,
       preferredSide: rand() > 0.45 ? 1 : -1,
       tackSign: initTack,
       tackCooldown: 8 + rand() * 14,
       gateChoice: startX < 0 ? 'L' : 'R',
+      markApexCleared: false,
       x: initX,
       y: initY,
       hdg: initHdg,
@@ -250,7 +251,6 @@ export function generateGhostFleet(course: CourseConfig = COURSE): GhostBoatTrac
     const t = SIM_START_TIME + step * SIM_DT;
     const wind = getWindAt(t);
 
-    // Build dirty air cones from current positions
     const cones: DirtyAirCone[] = agents.map((a) =>
       computeDirtyAirCone(
         {
@@ -274,7 +274,6 @@ export function generateGhostFleet(course: CourseConfig = COURSE): GhostBoatTrac
     for (let i = 0; i < agents.length; i++) {
       const a = agents[i];
 
-      // Record current frame
       tracks[i].frames[step] = {
         id: a.id,
         sailNumber: a.sailNumber,
@@ -292,96 +291,148 @@ export function generateGhostFleet(course: CourseConfig = COURSE): GhostBoatTrac
 
       if (step === totalSteps - 1) continue;
 
-      // Determine desired heading & throttle for next step
       let desiredHdg = a.hdg;
       let throttle = 1.0;
+      let nearMarkArcClamp = false;
 
       if (t < 0) {
-        // Pre-start timed run logic: stay behind y = -4m until final approach
+        const optUp = getOptimalUpwindTwa(wind.tws);
         const timeToGo = -t + a.startDelay;
-        const approachPointY = -6;
+        const approachPointY = -4;
         const distToStart = dist2D(a.x, a.y, a.startX, approachPointY);
-        const estApproachTime = distToStart / (4.8 * KTS_TO_MPS);
+        const estApproachTime = distToStart / (4.3 * KTS_TO_MPS);
 
         if (timeToGo > estApproachTime + 6) {
-          // Loiter / reach slowly in pre-start box without crossing line
-          if (a.y > -20) {
-            // Head down/away slightly to burn time
-            desiredHdg = normalize360(wind.twd - 105);
+          if (a.y > -18) {
+            desiredHdg = normalize360(wind.twd - 108);
             throttle = 0.55;
-          } else if (a.y < -68) {
-            desiredHdg = bearingDeg(a.x, a.y, a.startX, -35);
-            throttle = 0.72;
+          } else if (a.y < -66) {
+            const rawBrg = bearingDeg(a.x, a.y, a.startX, -32);
+            const stwa = getSignedTwa(wind.twd, rawBrg);
+            desiredHdg =
+              Math.abs(stwa) < optUp
+                ? normalize360(wind.twd - (stwa >= 0 ? 1 : -1) * optUp)
+                : rawBrg;
+            throttle = 0.78;
           } else {
-            // Reach gently toward startX corridor
             const targetLoiterX = a.startX + 18;
-            desiredHdg = bearingDeg(a.x, a.y, targetLoiterX, -30);
-            throttle = 0.52;
+            desiredHdg = bearingDeg(a.x, a.y, targetLoiterX, -28);
+            throttle = 0.56;
           }
         } else {
-          // Final acceleration run to start spot!
-          desiredHdg = bearingDeg(a.x, a.y, a.startX, 12);
-          throttle = clamp(0.75 + (1 - Math.max(0, timeToGo - estApproachTime) / 6) * 0.25, 0.7, 1.0);
-          // Never cross before t = 0
+          // Final close-hauled / slightly cracked run to start line (never head-to-wind!)
+          const rawBrg = bearingDeg(a.x, a.y, a.startX, 18);
+          const stwa = getSignedTwa(wind.twd, rawBrg);
+          desiredHdg =
+            Math.abs(stwa) < optUp
+              ? normalize360(wind.twd - optUp) // Starboard tack close-hauled
+              : rawBrg;
+          throttle = clamp(
+            0.78 + (1 - Math.max(0, timeToGo - estApproachTime) / 6) * 0.22,
+            0.72,
+            1.0
+          );
           if (a.y > -2.5 && t < -0.5) {
-            throttle = 0.2;
+            throttle = 0.25;
           }
         }
       } else if (a.leg === 0) {
-        // Crossing start line right after t >= 0
-        desiredHdg = bearingDeg(a.x, a.y, a.startX, 25);
+        const optUp = getOptimalUpwindTwa(wind.tws);
+        const rawBrg = bearingDeg(a.x, a.y, a.startX, 30);
+        const stwa = getSignedTwa(wind.twd, rawBrg);
+        desiredHdg =
+          Math.abs(stwa) < optUp
+            ? normalize360(wind.twd - optUp)
+            : rawBrg;
         throttle = 1.0;
         if (a.y >= 0) {
           a.leg = 1;
+          a.markApexCleared = false;
           a.tackSign = 1;
           a.tackCooldown = 10 + (i % 7) * 2;
         }
       } else if (a.leg === 1) {
-        // Upwind Leg 1 to Mark 1
-        desiredHdg = chooseUpwindHeading(a, course.mark1, wind, SIM_DT);
+        // Leg 1: Upwind to Mark 1 (Port rounding at ~6m clearance)
         const dM1 = dist2D(a.x, a.y, course.mark1.x, course.mark1.y);
-        if (dM1 <= 16 && a.y >= course.mark1.y - 10) {
-          a.leg = 2;
+        if (dM1 <= 20) {
+          // Inside rounding envelope: steer tangentially around Mark 1 leaving it to PORT
+          nearMarkArcClamp = true;
+          desiredHdg = computeTangentialRoundingHeading(
+            a.x,
+            a.y,
+            course.mark1,
+            'PORT',
+            a.roundingRadius
+          );
+        } else {
+          // Aim for starboard-side entry tangent of Mark 1 so boats never cut below/leeward
+          const entryTarget: Point2D = {
+            x: course.mark1.x + a.roundingRadius,
+            y: course.mark1.y - 1.5,
+          };
+          desiredHdg = chooseUpwindHeading(a, entryTarget, wind, SIM_DT);
         }
       } else if (a.leg === 2) {
-        // Offset Leg: Mark 1 -> Offset Mark
-        desiredHdg = bearingDeg(a.x, a.y, course.offsetMark.x, course.offsetMark.y);
+        // Leg 2: Reach across to Offset Mark & round it to PORT before bearing away
         const dOff = dist2D(a.x, a.y, course.offsetMark.x, course.offsetMark.y);
-        if (dOff <= 14) {
-          a.leg = 3;
-          a.tackSign = a.gateChoice === 'L' ? 1 : -1;
-          a.tackCooldown = 14;
+        if (dOff <= 22) {
+          nearMarkArcClamp = true;
         }
+        desiredHdg = computeTangentialRoundingHeading(
+          a.x,
+          a.y,
+          course.offsetMark,
+          'PORT',
+          a.roundingRadius
+        );
       } else if (a.leg === 3) {
-        // Downwind Leg: Offset Mark -> Leeward Gate
+        // Leg 3: Downwind to Leeward Gate, enter between gate marks, curve outside chosen mark
         const gatePt = a.gateChoice === 'L' ? course.gateLeft : course.gateRight;
-        desiredHdg = chooseDownwindHeading(a, gatePt, wind, SIM_DT);
         const dGate = dist2D(a.x, a.y, gatePt.x, gatePt.y);
-        if (dGate <= 16) {
-          a.leg = 4;
-          a.tackSign = a.gateChoice === 'L' ? -1 : 1;
-          a.tackCooldown = 12;
+
+        if (dGate <= 22 || a.markApexCleared) {
+          nearMarkArcClamp = true;
+          const dir = a.gateChoice === 'L' ? 'STARBOARD' : 'PORT';
+          desiredHdg = computeTangentialRoundingHeading(
+            a.x,
+            a.y,
+            gatePt,
+            dir,
+            a.roundingRadius
+          );
+        } else {
+          // Aim for inside-gate entry tangent (+R for left mark, -R for right mark)
+          const entryX =
+            a.gateChoice === 'L'
+              ? gatePt.x + a.roundingRadius
+              : gatePt.x - a.roundingRadius;
+          desiredHdg = chooseDownwindHeading(
+            a,
+            { x: entryX, y: gatePt.y + 4 },
+            wind,
+            SIM_DT
+          );
         }
       } else if (a.leg === 4) {
-        // Final Upwind Leg: Leeward Gate -> Mark 1 Finish
+        // Leg 4: Final Upwind Beat to Finish Line (Mark 1 to Finish Pin)
+        const finishX = clamp(24 + (i % 5) * 6, course.mark1.x + 10, course.finishPin.x - 10);
         const finishTarget: Point2D = {
-          x: (course.mark1.x + course.finishPin.x) * 0.5,
+          x: finishX,
           y: course.mark1.y + 4,
         };
         desiredHdg = chooseUpwindHeading(a, finishTarget, wind, SIM_DT);
-        if (a.y >= course.mark1.y) {
-          a.leg = 5;
-          a.finishedAt = t;
-        }
       } else {
         // Finished: coast gently past finish line
         desiredHdg = normalize360(wind.twd - 75);
         throttle = 0.4;
       }
 
-      // Smooth steering
+      // Smooth steering with realistic circular arc turn-rate clamp near marks
       const diff = normalizeSigned180(desiredHdg - a.hdg);
-      const maxTurn = 48 * SIM_DT;
+      const speedMpsPre = Math.max(1.2, a.speed * KTS_TO_MPS);
+      const arcTurnDegPerSec = radToDeg(speedMpsPre / Math.max(5.0, a.roundingRadius * 0.92));
+      const maxTurnRate = nearMarkArcClamp ? clamp(arcTurnDegPerSec, 22, 34) : 48;
+      const maxTurn = maxTurnRate * SIM_DT;
       const actualTurn = clamp(diff, -maxTurn, maxTurn);
       a.turnRate = actualTurn / SIM_DT;
       a.hdg = normalize360(a.hdg + actualTurn);
@@ -391,10 +442,8 @@ export function generateGhostFleet(course: CourseConfig = COURSE): GhostBoatTrac
       let targetSpeed = getIlca6PolarSpeed(absTwa, wind.tws) * a.speedFactor * throttle;
       targetSpeed *= 1 - Math.min(0.30, Math.abs(a.turnRate) * 0.0042);
 
-      // Check dirty air from other boats (only during racing t >= 0)
       a.inDirtyAir = t >= 0 ? checkDirtyAirForBoat(a.x, a.y, a.id, cones) : false;
       if (a.inDirtyAir) {
-        // Ghost boats experience slightly moderated dirty air so pack spreads nicely
         targetSpeed *= 1 - (1 - DIRTY_AIR_PENALTY) * 0.75;
       }
 
@@ -402,6 +451,8 @@ export function generateGhostFleet(course: CourseConfig = COURSE): GhostBoatTrac
       a.speed += (targetSpeed - a.speed) * (1 - Math.exp(-SIM_DT / tau));
 
       // Advance position
+      const prevX = a.x;
+      const prevY = a.y;
       const mps = a.speed * KTS_TO_MPS;
       const rad = degToRad(a.hdg);
       a.x += mps * Math.sin(rad) * SIM_DT;
@@ -410,6 +461,62 @@ export function generateGhostFleet(course: CourseConfig = COURSE): GhostBoatTrac
       // Prevent crossing start line before t = 0
       if (t < 0 && a.y > -2.2) {
         a.y = -2.2;
+      }
+
+      // Side-of-mark & exit-plane leg transitions (AFTER advancing position)
+      if (t >= 0) {
+        if (a.leg === 1) {
+          const dM1 = dist2D(a.x, a.y, course.mark1.x, course.mark1.y);
+          if (dM1 <= 24 && a.y >= course.mark1.y + 1.0) {
+            a.markApexCleared = true;
+          }
+          if (a.markApexCleared && a.x <= course.mark1.x - 1.5) {
+            a.leg = 2;
+            a.markApexCleared = false;
+          }
+        } else if (a.leg === 2) {
+          const dOff = dist2D(a.x, a.y, course.offsetMark.x, course.offsetMark.y);
+          if (
+            dOff <= 24 &&
+            (a.y >= course.offsetMark.y + 0.5 || a.x <= course.offsetMark.x - 1.0)
+          ) {
+            a.markApexCleared = true;
+          }
+          if (
+            a.markApexCleared &&
+            a.y <= course.offsetMark.y - 2.0 &&
+            a.x <= course.offsetMark.x + 1.5
+          ) {
+            a.leg = 3;
+            a.markApexCleared = false;
+            a.tackSign = a.gateChoice === 'L' ? 1 : -1;
+            a.tackCooldown = 14;
+          }
+        } else if (a.leg === 3) {
+          const gatePt = a.gateChoice === 'L' ? course.gateLeft : course.gateRight;
+          if (prevY > gatePt.y - 1.5 && a.y <= gatePt.y - 1.5) {
+            if (a.x >= course.gateLeft.x - 1.5 && a.x <= course.gateRight.x + 1.5) {
+              a.markApexCleared = true;
+            }
+          }
+          if (a.markApexCleared) {
+            const passedOutside =
+              a.gateChoice === 'L'
+                ? a.x <= gatePt.x - 1.5
+                : a.x >= gatePt.x + 1.5;
+            if (passedOutside && a.y >= gatePt.y + 0.5) {
+              a.leg = 4;
+              a.markApexCleared = false;
+              a.tackSign = a.gateChoice === 'L' ? -1 : 1;
+              a.tackCooldown = 12;
+            }
+          }
+        } else if (a.leg === 4) {
+          if (hasCrossedFinishLine(prevX, prevY, a.x, a.y, course)) {
+            a.leg = 5;
+            a.finishedAt = t;
+          }
+        }
       }
     }
   }
