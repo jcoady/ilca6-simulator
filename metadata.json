@@ -1,0 +1,6 @@
+{
+  "name": "ILCA 6 Regatta Tactical Simulator",
+  "description": "Interactive 2D dark-mode sailing regatta training simulator with a 25-boat ILCA 6 ghost fleet, polar physics, oscillating wind shifts, and Vakaros-style tactical HUD.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
