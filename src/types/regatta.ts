@@ -12,6 +12,10 @@ export type CourseFormat =
   | 'O2'
   | 'T2';
 
+export type TargetRaceDuration = 15 | 30 | 48;
+
+export type PlaybackSpeed = 1 | 2 | 5 | 10;
+
 export type CourseStepKind =
   | 'UPWIND_MARK'
   | 'OFFSET_MARK'
@@ -70,6 +74,7 @@ export interface CourseConfig {
   lineLength: number; // Start line length (m)
   startBiasDeg: number; // -10 (Pin favored) to +10 (Boat favored)
   autoScaleToWind: boolean;
+  targetDurationMinutes: TargetRaceDuration;
   simEndTime: number; // Race duration in seconds
   pinEnd: Point2D;
   rcBoat: Point2D;

@@ -1,17 +1,18 @@
 import React from 'react';
 import { Play, Pause, RotateCcw, FastForward, Flag } from 'lucide-react';
-import { SIM_END_TIME, SIM_START_TIME } from '../sim/fleet';
+import { SIM_START_TIME } from '../sim/fleet';
+import { PlaybackSpeed } from '../types/regatta';
 import { formatRaceClock } from './VakarosHud';
 
 interface PlaybackBarProps {
   raceTime: number;
   simEndTime: number;
   isPlaying: boolean;
-  speedMultiplier: 1 | 2 | 5;
+  speedMultiplier: PlaybackSpeed;
   onTogglePlay: () => void;
   onSeekRelative: (deltaSec: number) => void;
   onSeekAbsolute: (targetSec: number) => void;
-  onChangeSpeed: (speed: 1 | 2 | 5) => void;
+  onChangeSpeed: (speed: PlaybackSpeed) => void;
 }
 
 export const PlaybackBar: React.FC<PlaybackBarProps> = ({
@@ -24,13 +25,13 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
   onSeekAbsolute,
   onChangeSpeed,
 }) => {
-  const speeds: (1 | 2 | 5)[] = [1, 2, 5];
+  const speeds: PlaybackSpeed[] = [1, 2, 5, 10];
   const progressPct =
     ((raceTime - SIM_START_TIME) / (simEndTime - SIM_START_TIME)) * 100;
   const gunPct = ((0 - SIM_START_TIME) / (simEndTime - SIM_START_TIME)) * 100;
 
   return (
-    <div className="pointer-events-auto w-full max-w-[840px] mx-auto rounded-xl bg-[#0a111e]/95 backdrop-blur-md border border-slate-700/70 shadow-2xl px-4 py-2.5 flex flex-wrap sm:flex-nowrap items-center gap-3">
+    <div className="pointer-events-auto w-full max-w-[880px] mx-auto rounded-xl bg-[#0a111e]/95 backdrop-blur-md border border-slate-700/70 shadow-2xl px-4 py-2.5 flex flex-wrap sm:flex-nowrap items-center gap-3">
       {/* Transport Controls */}
       <div className="flex items-center gap-1.5 shrink-0">
         <button
@@ -83,7 +84,7 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
 
       {/* Timeline Scrubber */}
       <div className="flex-1 min-w-[200px] flex items-center gap-2.5">
-        <span className="font-mono tabular-nums text-[11px] text-slate-400 w-12 text-right shrink-0">
+        <span className="font-mono tabular-nums text-[11px] text-slate-400 w-14 text-right shrink-0">
           {formatRaceClock(raceTime)}
         </span>
 
@@ -117,12 +118,12 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
           />
         </div>
 
-        <span className="font-mono tabular-nums text-[11px] text-slate-500 w-12 shrink-0">
+        <span className="font-mono tabular-nums text-[11px] text-slate-500 w-14 shrink-0">
           {formatRaceClock(simEndTime)}
         </span>
       </div>
 
-      {/* Speed Selector (1x / 2x / 5x) */}
+      {/* Speed Selector (1x / 2x / 5x / 10x) */}
       <div
         role="group"
         aria-label="Simulation playback speed"

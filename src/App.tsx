@@ -21,6 +21,7 @@ import {
 } from './sim/course';
 import {
   generateGhostFleet,
+  getFleetSimEndTime,
   getGhostStatesAt,
   getGhostTrailAt,
   SIM_START_TIME,
@@ -38,8 +39,10 @@ import {
   BoatState,
   CourseFormat,
   HudTelemetry,
+  PlaybackSpeed,
   PlayerBoatState,
   RankedBoatEntry,
+  TargetRaceDuration,
   ToggleSettings,
   TopBoatBadge,
   VenueConfig,
@@ -50,7 +53,9 @@ const HISTORY_STEP = 0.5;
 
 export default function App() {
   const [courseFormat, setCourseFormat] = useState<CourseFormat>('W2');
-  const [autoScaleToWind, setAutoScaleToWind] = useState<boolean>(false);
+  const [autoScaleToWind, setAutoScaleToWind] = useState<boolean>(true);
+  const [targetDurationMinutes, setTargetDurationMinutes] =
+    useState<TargetRaceDuration>(48);
   const [startBiasDeg, setStartBiasDeg] = useState<number>(0);
   const [venue, setVenue] = useState<VenueConfig>(DEFAULT_VENUE);
   const [weather, setWeather] = useState<WeatherConfig>(DEFAULT_WEATHER_CONFIG);
@@ -76,6 +81,7 @@ export default function App() {
         startBiasDeg,
         autoScaleToWind,
         windSpeedKts: weather.windSpeedKts,
+        targetDurationMinutes,
         beatLengthOverride,
       }),
     [
@@ -84,18 +90,9 @@ export default function App() {
       weather.windSpeedKts,
       startBiasDeg,
       autoScaleToWind,
+      targetDurationMinutes,
       beatLengthOverride,
     ]
-  );
-
-  const course = useMemo(
-    () => ({
-      ...baseCourse,
-      minShoreDistMeters: shoreMeta.minShoreDistMeters,
-      shoreNudgedMeters: shoreMeta.shoreNudgedMeters,
-      shoreChecking: shoreMeta.shoreChecking,
-    }),
-    [baseCourse, shoreMeta]
   );
 
   // Pre-generate ghost fleet whenever course geometry or weather configuration changes
@@ -104,9 +101,25 @@ export default function App() {
     [baseCourse, weather]
   );
 
+  const dynamicSimEndTime = useMemo(
+    () => getFleetSimEndTime(ghostFleet, baseCourse.simEndTime),
+    [ghostFleet, baseCourse.simEndTime]
+  );
+
+  const course = useMemo(
+    () => ({
+      ...baseCourse,
+      simEndTime: dynamicSimEndTime,
+      minShoreDistMeters: shoreMeta.minShoreDistMeters,
+      shoreNudgedMeters: shoreMeta.shoreNudgedMeters,
+      shoreChecking: shoreMeta.shoreChecking,
+    }),
+    [baseCourse, dynamicSimEndTime, shoreMeta]
+  );
+
   const [raceTime, setRaceTime] = useState<number>(SIM_START_TIME);
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
-  const [speedMultiplier, setSpeedMultiplier] = useState<1 | 2 | 5>(1);
+  const [speedMultiplier, setSpeedMultiplier] = useState<PlaybackSpeed>(1);
   const [cameraResetSignal, setCameraResetSignal] = useState<number>(0);
   const [isSetupOpen, setIsSetupOpen] = useState<boolean>(false);
   const [placeOnWaterMode, setPlaceOnWaterMode] = useState<boolean>(false);
@@ -137,7 +150,7 @@ export default function App() {
   const raceTimeRef = useRef<number>(SIM_START_TIME);
   const playerRef = useRef<PlayerBoatState>(player);
   const isPlayingRef = useRef<boolean>(isPlaying);
-  const speedRef = useRef<1 | 2 | 5>(speedMultiplier);
+  const speedRef = useRef<PlaybackSpeed>(speedMultiplier);
   const courseRef = useRef(course);
   const weatherRef = useRef(weather);
   const ghostFleetRef = useRef(ghostFleet);
@@ -365,7 +378,7 @@ export default function App() {
         } else {
           let curT = currentT;
           let curPlayer = playerRef.current;
-          const stepDt = 0.25;
+          const stepDt = targetT - currentT > 60 ? 0.5 : 0.25;
           while (curT < targetT - 1e-6) {
             const dt = Math.min(stepDt, targetT - curT);
             const wind = getWindAt(curT + dt * 0.5, curWeather);
@@ -476,6 +489,7 @@ export default function App() {
     async (params: {
       format: CourseFormat;
       autoScaleToWind: boolean;
+      targetDurationMinutes: TargetRaceDuration;
       startBiasDeg: number;
       windSpeedKts: number;
       axisDeg: number;
@@ -504,6 +518,7 @@ export default function App() {
           axisDeg: params.axisDeg,
           startBiasDeg: params.startBiasDeg,
           autoScaleToWind: params.autoScaleToWind,
+          targetDurationMinutes: params.targetDurationMinutes,
           windSpeedKts: params.windSpeedKts,
         },
         originLat: params.originLat,
@@ -588,7 +603,8 @@ export default function App() {
   useEffect(() => {
     void validateAndAdjustPlacement({
       format: 'W2',
-      autoScaleToWind: false,
+      autoScaleToWind: true,
+      targetDurationMinutes: 48,
       startBiasDeg: 0,
       windSpeedKts: DEFAULT_WEATHER_CONFIG.windSpeedKts,
       axisDeg: DEFAULT_WEATHER_CONFIG.windDir,
@@ -604,6 +620,7 @@ export default function App() {
     (params: {
       format: CourseFormat;
       autoScaleToWind: boolean;
+      targetDurationMinutes: TargetRaceDuration;
       startBiasDeg: number;
       venue: VenueConfig;
       weather: WeatherConfig;
@@ -614,6 +631,7 @@ export default function App() {
         axisDeg: params.weather.windDir,
         startBiasDeg: params.startBiasDeg,
         autoScaleToWind: params.autoScaleToWind,
+        targetDurationMinutes: params.targetDurationMinutes,
         windSpeedKts: params.weather.windSpeedKts,
       });
       const wind0 = getWindAt(SIM_START_TIME, params.weather);
@@ -621,6 +639,7 @@ export default function App() {
 
       setCourseFormat(params.format);
       setAutoScaleToWind(params.autoScaleToWind);
+      setTargetDurationMinutes(params.targetDurationMinutes);
       setStartBiasDeg(params.startBiasDeg);
       setVenue(params.venue);
       setWeather(params.weather);
@@ -640,6 +659,7 @@ export default function App() {
       void validateAndAdjustPlacement({
         format: params.format,
         autoScaleToWind: params.autoScaleToWind,
+        targetDurationMinutes: params.targetDurationMinutes,
         startBiasDeg: params.startBiasDeg,
         windSpeedKts: params.weather.windSpeedKts,
         axisDeg: params.weather.windDir,
@@ -671,6 +691,7 @@ export default function App() {
       void validateAndAdjustPlacement({
         format: courseFormat,
         autoScaleToWind,
+        targetDurationMinutes,
         startBiasDeg,
         windSpeedKts: weather.windSpeedKts,
         axisDeg: weather.windDir,
@@ -685,6 +706,7 @@ export default function App() {
       autoScaleToWind,
       courseFormat,
       startBiasDeg,
+      targetDurationMinutes,
       validateAndAdjustPlacement,
       weather,
     ]
@@ -996,6 +1018,7 @@ export default function App() {
         onClose={() => setIsSetupOpen(false)}
         activeFormat={courseFormat}
         autoScaleToWind={autoScaleToWind}
+        targetDurationMinutes={targetDurationMinutes}
         startBiasDeg={startBiasDeg}
         venue={venue}
         weather={weather}

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Anchor,
+  Clock,
   Compass,
   Crosshair,
   Loader2,
@@ -22,19 +23,27 @@ import {
   SAN_PEDRO_OFFLINE_FALLBACK,
   searchLocations,
 } from '../services/openMeteo';
-import { CourseFormat, VenueConfig, WeatherConfig } from '../types/regatta';
+import { calculateBeatLengthForTargetDuration } from '../sim/course';
+import {
+  CourseFormat,
+  TargetRaceDuration,
+  VenueConfig,
+  WeatherConfig,
+} from '../types/regatta';
 
 interface CourseWeatherDrawerProps {
   isOpen: boolean;
   onClose: () => void;
   activeFormat: CourseFormat;
   autoScaleToWind: boolean;
+  targetDurationMinutes: TargetRaceDuration;
   startBiasDeg: number;
   venue: VenueConfig;
   weather: WeatherConfig;
   onApplySetup: (params: {
     format: CourseFormat;
     autoScaleToWind: boolean;
+    targetDurationMinutes: TargetRaceDuration;
     startBiasDeg: number;
     venue: VenueConfig;
     weather: WeatherConfig;
@@ -84,11 +93,22 @@ const COURSE_FORMAT_OPTIONS: {
   },
 ];
 
+const DURATION_OPTIONS: {
+  id: TargetRaceDuration;
+  label: string;
+  subtitle: string;
+}[] = [
+  { id: 15, label: '15 min', subtitle: 'LA28 Sprint' },
+  { id: 30, label: '30 min', subtitle: 'Practice' },
+  { id: 48, label: '45–50 min', subtitle: 'Full Regatta' },
+];
+
 export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
   isOpen,
   onClose,
   activeFormat,
   autoScaleToWind,
+  targetDurationMinutes,
   startBiasDeg,
   venue,
   weather,
@@ -97,6 +117,9 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
 }) => {
   const [draftFormat, setDraftFormat] = useState<CourseFormat>(activeFormat);
   const [draftAutoScale, setDraftAutoScale] = useState<boolean>(autoScaleToWind);
+  const [draftDuration, setDraftDuration] = useState<TargetRaceDuration>(
+    targetDurationMinutes
+  );
   const [draftBias, setDraftBias] = useState<number>(startBiasDeg);
   const [draftVenue, setDraftVenue] = useState<VenueConfig>(venue);
   const [draftWeather, setDraftWeather] = useState<WeatherConfig>(weather);
@@ -112,12 +135,21 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
     if (isOpen) {
       setDraftFormat(activeFormat);
       setDraftAutoScale(autoScaleToWind);
+      setDraftDuration(targetDurationMinutes);
       setDraftBias(startBiasDeg);
       setDraftVenue(venue);
       setDraftWeather(weather);
       setStatusNote(null);
     }
-  }, [isOpen, activeFormat, autoScaleToWind, startBiasDeg, venue, weather]);
+  }, [
+    isOpen,
+    activeFormat,
+    autoScaleToWind,
+    targetDurationMinutes,
+    startBiasDeg,
+    venue,
+    weather,
+  ]);
 
   if (!isOpen) return null;
 
@@ -143,7 +175,8 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
     targetVenue: VenueConfig = draftVenue,
     fallback: WeatherConfig = draftWeather,
     autoApply: boolean = false,
-    formatOverride?: CourseFormat
+    formatOverride?: CourseFormat,
+    durationOverride?: TargetRaceDuration
   ) => {
     setIsFetchingWeather(true);
     setStatusNote(null);
@@ -172,6 +205,7 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
       onApplySetup({
         format: formatOverride ?? draftFormat,
         autoScaleToWind: draftAutoScale,
+        targetDurationMinutes: durationOverride ?? draftDuration,
         startBiasDeg: draftBias,
         venue: targetVenue,
         weather: summary.weather,
@@ -189,10 +223,23 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
   const handlePalmaPreset = async () => {
     const nextVenue = { ...PALMA_2026_VENUE };
     const nextFormat: CourseFormat = draftFormat === 'W2' ? 'LA2' : draftFormat;
+    const nextDuration: TargetRaceDuration =
+      nextFormat === 'LA28_SPRINT'
+        ? 15
+        : draftDuration === 15
+        ? 48
+        : draftDuration;
     setDraftVenue(nextVenue);
     setDraftFormat(nextFormat);
+    setDraftDuration(nextDuration);
     setSearchResults([]);
-    await handleFetchWeather(nextVenue, PALMA_OFFLINE_FALLBACK, true, nextFormat);
+    await handleFetchWeather(
+      nextVenue,
+      PALMA_OFFLINE_FALLBACK,
+      true,
+      nextFormat,
+      nextDuration
+    );
   };
 
   const handleSelectSearchResult = async (res: GeocodingResult) => {
@@ -206,6 +253,12 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
     setSearchResults([]);
     await handleFetchWeather(nextVenue, draftWeather, false);
   };
+
+  const estimatedBeatM = calculateBeatLengthForTargetDuration(
+    draftFormat,
+    draftDuration,
+    draftWeather.windSpeedKts
+  );
 
   const biasText =
     Math.abs(draftBias) < 0.2
@@ -259,7 +312,15 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
                   <button
                     key={opt.id}
                     type="button"
-                    onClick={() => setDraftFormat(opt.id)}
+                    onClick={() => {
+                      const prevWasSprint = draftFormat === 'LA28_SPRINT';
+                      setDraftFormat(opt.id);
+                      if (opt.id === 'LA28_SPRINT') {
+                        setDraftDuration(15);
+                      } else if (prevWasSprint && draftDuration === 15) {
+                        setDraftDuration(48);
+                      }
+                    }}
                     className={`w-full text-left px-3.5 py-2.5 rounded-xl border transition-colors cursor-pointer ${
                       selected
                         ? 'bg-sky-500/15 border-sky-400/60 text-slate-100'
@@ -282,24 +343,45 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
               })}
             </div>
 
-            {/* Course Scaling & Bias Controls */}
+            {/* Target Race Duration, Polar-VMG Beat Length & Bias Controls */}
             <div className="p-3.5 rounded-xl bg-slate-900/55 border border-slate-800 space-y-3.5">
-              <label className="flex items-center justify-between gap-3 cursor-pointer">
-                <div>
-                  <div className="text-xs font-semibold text-slate-200">
-                    Auto-Scale Leg Length to Wind
-                  </div>
-                  <div className="text-[11px] text-slate-400">
-                    Shorter beats in light air, longer beats in breeze
-                  </div>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 text-sky-400" />
+                    <span>Target Race Duration</span>
+                  </span>
+                  <span className="font-mono text-[11px] font-semibold text-sky-300">
+                    Beat ~{estimatedBeatM.toLocaleString()} m @{' '}
+                    {draftWeather.windSpeedKts.toFixed(1)} kts
+                  </span>
                 </div>
-                <input
-                  type="checkbox"
-                  checked={draftAutoScale}
-                  onChange={(e) => setDraftAutoScale(e.target.checked)}
-                  className="w-4 h-4 accent-sky-400 rounded cursor-pointer"
-                />
-              </label>
+
+                <div className="grid grid-cols-3 gap-1.5">
+                  {DURATION_OPTIONS.map((dur) => {
+                    const active = draftDuration === dur.id;
+                    return (
+                      <button
+                        key={dur.id}
+                        type="button"
+                        onClick={() => setDraftDuration(dur.id)}
+                        className={`px-2 py-2 rounded-lg border text-left transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-sky-500/20 border-sky-400/60 text-slate-100'
+                            : 'bg-[#060b14]/80 border-slate-800 text-slate-300 hover:border-slate-700 hover:bg-slate-800/60'
+                        }`}
+                      >
+                        <div className="font-mono text-xs font-bold leading-tight">
+                          {dur.label}
+                        </div>
+                        <div className="text-[10px] text-slate-400 mt-0.5 truncate">
+                          {dur.subtitle}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
               <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
                 <div className="flex items-center justify-between text-xs">
@@ -683,6 +765,7 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
                 onApplySetup({
                   format: draftFormat,
                   autoScaleToWind: draftAutoScale,
+                  targetDurationMinutes: draftDuration,
                   startBiasDeg: draftBias,
                   venue: draftVenue,
                   weather: draftWeather,

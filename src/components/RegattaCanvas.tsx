@@ -780,8 +780,12 @@ function drawLaylinesAndLadder(
   const px = Math.cos(twdRad);
   const py = -Math.sin(twdRad);
 
-  const halfSpan = 360;
-  const rungDistances = [200, 400, 600];
+  const halfSpan = Math.max(360, course.beatLength * 0.42);
+  const maxRung = Math.max(600, Math.floor(course.beatLength / 200) * 200);
+  const rungDistances: number[] = [];
+  for (let d = 200; d <= maxRung; d += 200) {
+    rungDistances.push(d);
+  }
 
   for (const dist of rungDistances) {
     const cx = startCenterX + wx * dist;

@@ -48,6 +48,7 @@ import {
 
 export const SIM_START_TIME = -45;
 export const SIM_END_TIME = 780; // Default fallback end time
+export const MAX_SIM_END_TIME = 3600; // 60:00 hard ceiling
 export const SIM_DT = 0.25; // 4 Hz precomputed frames
 
 const SAIL_NUMBERS = [
@@ -143,7 +144,8 @@ function chooseUpwindHeading(
     const isHeaderOnStbd = shiftDeg < -2.5;
     const isHeaderOnPort = shiftDeg > 2.5;
 
-    const boundX = Math.max(155, Math.abs(tC.x) + 140);
+    const corridorHalf = Math.max(155, Math.min(360, course.beatLength * 0.25));
+    const boundX = Math.max(corridorHalf, Math.abs(tC.x) + 140);
     if (aC.x < tC.x - boundX && agent.tackSign === 1) {
       agent.tackSign = -1;
       agent.tackCooldown = 18;
@@ -203,10 +205,11 @@ function chooseDownwindHeading(
       agent.tackCooldown = 16;
     }
   } else if (agent.tackCooldown <= 0) {
-    if (aC.x < gC.x - 145 && agent.tackSign === 1) {
+    const downCorridor = Math.max(145, Math.min(300, course.beatLength * 0.22));
+    if (aC.x < gC.x - downCorridor && agent.tackSign === 1) {
       agent.tackSign = -1;
       agent.tackCooldown = 20;
-    } else if (aC.x > gC.x + 145 && agent.tackSign === -1) {
+    } else if (aC.x > gC.x + downCorridor && agent.tackSign === -1) {
       agent.tackSign = 1;
       agent.tackCooldown = 20;
     }
@@ -220,7 +223,12 @@ export function generateGhostFleet(
   weather: WeatherConfig = DEFAULT_WEATHER_CONFIG
 ): GhostBoatTrack[] {
   const rand = seededRandom(20261127);
-  const totalSteps = Math.round((course.simEndTime - SIM_START_TIME) / SIM_DT) + 1;
+  const targetSec = (course.targetDurationMinutes ?? 48) * 60;
+  const maxHorizon = Math.min(
+    MAX_SIM_END_TIME,
+    Math.max(course.simEndTime, targetSec + 720)
+  );
+  const maxSteps = Math.round((maxHorizon - SIM_START_TIME) / SIM_DT) + 1;
   const ghostCount = course.format === 'LA28_SPRINT' ? 9 : 25;
   const activeSailNumbers = SAIL_NUMBERS.slice(0, ghostCount);
   const halfLine = course.lineLength * 0.5;
@@ -278,38 +286,60 @@ export function generateGhostFleet(
     id: a.id,
     sailNumber: a.sailNumber,
     skillTier: a.skillTier,
-    frames: new Array<BoatState>(totalSteps),
+    frames: [],
   }));
 
-  for (let step = 0; step < totalSteps; step++) {
+  const finishLeg = course.steps.length + 1;
+  let allFinishedAt: number | null = null;
+
+  for (let step = 0; step < maxSteps; step++) {
     const t = SIM_START_TIME + step * SIM_DT;
     const wind = getWindAt(t, weather);
 
-    const cones: DirtyAirCone[] = agents.map((a) =>
-      computeDirtyAirCone(
-        {
-          id: a.id,
-          sailNumber: a.sailNumber,
-          x: a.x,
-          y: a.y,
-          hdg: a.hdg,
-          speed: a.speed,
-          waterSpeed: a.waterSpeed,
-          leg: a.leg,
-          gateChoice: a.gateChoice,
-          finishedAt: a.finishedAt,
-          isOcs: false,
-          inDirtyAir: a.inDirtyAir,
-          turnRate: a.turnRate,
-        },
-        wind
-      )
-    );
+    let finishedCount = 0;
+    const cones: DirtyAirCone[] = [];
+    for (let i = 0; i < agents.length; i++) {
+      const a = agents[i];
+      if (a.leg >= finishLeg) {
+        finishedCount++;
+        continue;
+      }
+      if (t >= 0) {
+        cones.push(
+          computeDirtyAirCone(
+            {
+              id: a.id,
+              sailNumber: a.sailNumber,
+              x: a.x,
+              y: a.y,
+              hdg: a.hdg,
+              speed: a.speed,
+              waterSpeed: a.waterSpeed,
+              leg: a.leg,
+              gateChoice: a.gateChoice,
+              finishedAt: a.finishedAt,
+              isOcs: false,
+              inDirtyAir: a.inDirtyAir,
+              turnRate: a.turnRate,
+            },
+            wind
+          )
+        );
+      }
+    }
+
+    if (allFinishedAt === null && finishedCount === agents.length) {
+      allFinishedAt = t;
+    }
+
+    const shouldStopAfterFrame =
+      step === maxSteps - 1 ||
+      (allFinishedAt !== null && t >= allFinishedAt + 6);
 
     for (let i = 0; i < agents.length; i++) {
       const a = agents[i];
 
-      tracks[i].frames[step] = {
+      tracks[i].frames.push({
         id: a.id,
         sailNumber: a.sailNumber,
         x: a.x,
@@ -323,9 +353,9 @@ export function generateGhostFleet(
         isOcs: false,
         inDirtyAir: a.inDirtyAir,
         turnRate: a.turnRate,
-      };
+      });
 
-      if (step === totalSteps - 1) continue;
+      if (shouldStopAfterFrame) continue;
 
       let desiredHdg = a.hdg;
       let throttle = 1.0;
@@ -672,9 +702,24 @@ export function generateGhostFleet(
       }
       void localPos;
     }
+
+    if (shouldStopAfterFrame) {
+      break;
+    }
   }
 
   return tracks;
+}
+
+export function getFleetSimEndTime(
+  fleet: GhostBoatTrack[],
+  fallbackEndTime: number = SIM_END_TIME
+): number {
+  if (fleet.length === 0 || fleet[0].frames.length === 0) {
+    return fallbackEndTime;
+  }
+  const computed = SIM_START_TIME + (fleet[0].frames.length - 1) * SIM_DT;
+  return Math.min(MAX_SIM_END_TIME, Math.max(60, Math.round(computed)));
 }
 
 export function getGhostStatesAt(

@@ -5,9 +5,22 @@ import {
   CourseStep,
   FinishDirection,
   Point2D,
+  TargetRaceDuration,
   WindState,
 } from '../types/regatta';
-import { clamp, courseToWorld, degToRad, dist2D, worldToCourse } from './math';
+import {
+  clamp,
+  courseToWorld,
+  degToRad,
+  dist2D,
+  KTS_TO_MPS,
+  worldToCourse,
+} from './math';
+import {
+  getIlca6PolarSpeed,
+  getOptimalDownwindTwa,
+  getOptimalUpwindTwa,
+} from './polar';
 
 export interface BuildCourseOptions {
   format?: CourseFormat;
@@ -15,23 +28,129 @@ export interface BuildCourseOptions {
   startBiasDeg?: number;
   autoScaleToWind?: boolean;
   windSpeedKts?: number;
+  targetDurationMinutes?: TargetRaceDuration;
   beatLengthOverride?: number;
+}
+
+const FORMAT_DISTANCE_PROFILE: Record<
+  CourseFormat,
+  {
+    upFactor: number;
+    downFactor: number;
+    reachFactor: number;
+    fixedDistM: number;
+    fixedTimeSec: number;
+  }
+> = {
+  LA28_SPRINT: {
+    upFactor: 1.9,
+    downFactor: 1.85,
+    reachFactor: 0,
+    fixedDistM: 200,
+    fixedTimeSec: 50,
+  },
+  LA2: {
+    upFactor: 1.95,
+    downFactor: 1.92,
+    reachFactor: 0,
+    fixedDistM: 120,
+    fixedTimeSec: 45,
+  },
+  LA3: {
+    upFactor: 2.92,
+    downFactor: 2.86,
+    reachFactor: 0,
+    fixedDistM: 180,
+    fixedTimeSec: 65,
+  },
+  W2: {
+    upFactor: 1.95,
+    downFactor: 0.95,
+    reachFactor: 0,
+    fixedDistM: 60,
+    fixedTimeSec: 38,
+  },
+  I2: {
+    upFactor: 1.0,
+    downFactor: 0.7,
+    reachFactor: 0.62,
+    fixedDistM: 116,
+    fixedTimeSec: 38,
+  },
+  O2: {
+    upFactor: 1.75,
+    downFactor: 1.5,
+    reachFactor: 0.7,
+    fixedDistM: 128,
+    fixedTimeSec: 52,
+  },
+  T2: {
+    upFactor: 1.95,
+    downFactor: 0.98,
+    reachFactor: 1.34,
+    fixedDistM: 0,
+    fixedTimeSec: 46,
+  },
+};
+
+/**
+ * Calculates the beat distance (m) needed so the lead ILCA 6 ghost boat finishes
+ * right around `targetDurationMinutes` given the current wind speed polar VMG.
+ */
+export function calculateBeatLengthForTargetDuration(
+  format: CourseFormat,
+  targetDurationMinutes: TargetRaceDuration,
+  windSpeedKts: number
+): number {
+  const tws = clamp(windSpeedKts, 4, 30);
+  const optUp = getOptimalUpwindTwa(tws);
+  const upSpeedMps = getIlca6PolarSpeed(optUp, tws) * KTS_TO_MPS;
+  const effUpVmgMps = Math.max(
+    0.7,
+    upSpeedMps * Math.cos(degToRad(optUp)) * 0.94
+  );
+
+  const optDown = getOptimalDownwindTwa(tws);
+  const downSpeedMps = getIlca6PolarSpeed(optDown, tws) * KTS_TO_MPS;
+  const effDownVmgMps = Math.max(
+    0.8,
+    downSpeedMps * Math.abs(Math.cos(degToRad(optDown))) * 0.94
+  );
+
+  const effReachMps = Math.max(
+    1.1,
+    getIlca6PolarSpeed(95, tws) * KTS_TO_MPS * 0.95
+  );
+
+  const p = FORMAT_DISTANCE_PROFILE[format];
+  const targetSec = targetDurationMinutes * 60;
+  const fixedSec = p.fixedDistM / effReachMps + p.fixedTimeSec;
+  const secPerMeter =
+    p.upFactor / effUpVmgMps +
+    p.downFactor / effDownVmgMps +
+    p.reachFactor / effReachMps;
+
+  const rawBeat = (targetSec - fixedSec) / Math.max(0.1, secPerMeter);
+  return clamp(Math.round(rawBeat / 10) * 10, 350, 2600);
 }
 
 export function buildCourse(options: BuildCourseOptions = {}): CourseConfig {
   const format: CourseFormat = options.format ?? 'W2';
   const axisDeg = options.axisDeg ?? 0;
   const startBiasDeg = clamp(options.startBiasDeg ?? 0, -10, 10);
-  const autoScaleToWind = options.autoScaleToWind ?? false;
+  const autoScaleToWind = options.autoScaleToWind ?? true;
   const windSpeedKts = options.windSpeedKts ?? 11.0;
+  const targetDurationMinutes: TargetRaceDuration =
+    options.targetDurationMinutes ?? (format === 'LA28_SPRINT' ? 15 : 48);
 
-  const baseBeat = format === 'LA28_SPRINT' ? 420 : 470;
-  const scale = autoScaleToWind
-    ? clamp(1 + (windSpeedKts - 11) * 0.035, 0.74, 1.32)
-    : 1.0;
+  const computedBeat = calculateBeatLengthForTargetDuration(
+    format,
+    targetDurationMinutes,
+    windSpeedKts
+  );
   const beatLength = Math.max(
     350,
-    Math.round(options.beatLengthOverride ?? baseBeat * scale)
+    Math.round(options.beatLengthOverride ?? computedBeat)
   );
   const lineLength = format === 'LA28_SPRINT' ? 85 : 190;
 
@@ -211,6 +330,10 @@ export function buildCourse(options: BuildCourseOptions = {}): CourseConfig {
     );
   }
 
+  // Default horizon: targetTime + 12 minutes, capped at 3600s (60:00)
+  // (generateGhostFleet trims this dynamically to the slowest ghost finish time)
+  simEndTime = Math.min(3600, targetDurationMinutes * 60 + 720);
+
   return {
     format,
     axisDeg,
@@ -218,6 +341,7 @@ export function buildCourse(options: BuildCourseOptions = {}): CourseConfig {
     lineLength,
     startBiasDeg,
     autoScaleToWind,
+    targetDurationMinutes,
     simEndTime,
     pinEnd: toW(pinLocal),
     rcBoat: toW(rcLocal),
@@ -240,7 +364,8 @@ export const COURSE: CourseConfig = buildCourse({
   format: 'W2',
   axisDeg: 0,
   startBiasDeg: 0,
-  autoScaleToWind: false,
+  autoScaleToWind: true,
+  targetDurationMinutes: 48,
   windSpeedKts: 11.0,
 });
 
