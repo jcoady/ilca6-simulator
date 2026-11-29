@@ -29,6 +29,11 @@ export interface RegattaMapHandle {
     originLat: number,
     originLon: number
   ) => void;
+  checkWaterAtLatLon: (
+    lat: number,
+    lon: number,
+    ringRadiusM?: number
+  ) => boolean | null;
 }
 
 interface RegattaMapLayerProps {
@@ -293,6 +298,83 @@ export const RegattaMapLayer = forwardRef<RegattaMapHandle, RegattaMapLayerProps
             originLon: lon0,
           };
           safeJumpTo(camX, camY, camZoom, lat0, lon0);
+        },
+        checkWaterAtLatLon(lat, lon, ringRadiusM = 0) {
+          const map = mapRef.current;
+          if (!map || !styleLoadedRef.current) return null;
+          try {
+            const canvas = map.getCanvas();
+            const w = canvas.clientWidth;
+            const h = canvas.clientHeight;
+            if (w <= 0 || h <= 0) return null;
+
+            const tilesLoaded = map.areTilesLoaded();
+
+            const checkPoint = (cLat: number, cLon: number): boolean | null => {
+              const pt = map.project([cLon, cLat]);
+              if (pt.x < 4 || pt.x > w - 4 || pt.y < 4 || pt.y > h - 4) {
+                return null;
+              }
+              const features = map.queryRenderedFeatures([pt.x, pt.y]);
+              if (features.length === 0) {
+                return tilesLoaded ? false : null;
+              }
+
+              let hasWater = false;
+              for (const f of features) {
+                const layerId = (f.layer?.id ?? '').toLowerCase();
+                const srcLayer = ((f as { sourceLayer?: string }).sourceLayer ?? '').toLowerCase();
+                if (
+                  layerId.includes('pier') ||
+                  layerId.includes('building') ||
+                  layerId.includes('land') ||
+                  layerId.includes('park') ||
+                  layerId.includes('aeroway') ||
+                  layerId.includes('road') ||
+                  layerId.includes('highway') ||
+                  layerId.includes('railway') ||
+                  layerId.includes('bridge') ||
+                  srcLayer === 'building' ||
+                  srcLayer === 'landuse' ||
+                  srcLayer === 'landcover' ||
+                  srcLayer === 'transportation' ||
+                  srcLayer === 'aeroway'
+                ) {
+                  return false;
+                }
+                if (
+                  (layerId.includes('water') && !layerId.includes('waterway')) ||
+                  srcLayer === 'water'
+                ) {
+                  hasWater = true;
+                }
+              }
+              return hasWater ? true : tilesLoaded ? false : null;
+            };
+
+            const centerOk = checkPoint(lat, lon);
+            if (centerOk === false) return false;
+            let anyKnown = centerOk !== null;
+
+            if (ringRadiusM > 0) {
+              for (let k = 0; k < 8; k++) {
+                const a = (k * Math.PI) / 4;
+                const { lat: rLat, lon: rLon } = metersToLatLon(
+                  ringRadiusM * Math.sin(a),
+                  ringRadiusM * Math.cos(a),
+                  lat,
+                  lon
+                );
+                const ringOk = checkPoint(rLat, rLon);
+                if (ringOk === false) return false;
+                if (ringOk === true) anyKnown = true;
+              }
+            }
+
+            return anyKnown ? true : null;
+          } catch {
+            return null;
+          }
         },
       }),
       [safeJumpTo]

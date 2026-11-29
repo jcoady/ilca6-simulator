@@ -85,6 +85,9 @@ export interface CourseConfig {
   finishDir: FinishDirection;
   markZoneRadius: number;
   steps: CourseStep[];
+  minShoreDistMeters?: number | null;
+  shoreNudgedMeters?: number;
+  shoreChecking?: boolean;
 }
 
 export interface BoatState {

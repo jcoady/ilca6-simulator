@@ -15,6 +15,7 @@ export interface BuildCourseOptions {
   startBiasDeg?: number;
   autoScaleToWind?: boolean;
   windSpeedKts?: number;
+  beatLengthOverride?: number;
 }
 
 export function buildCourse(options: BuildCourseOptions = {}): CourseConfig {
@@ -28,7 +29,10 @@ export function buildCourse(options: BuildCourseOptions = {}): CourseConfig {
   const scale = autoScaleToWind
     ? clamp(1 + (windSpeedKts - 11) * 0.035, 0.74, 1.32)
     : 1.0;
-  const beatLength = Math.round(baseBeat * scale);
+  const beatLength = Math.max(
+    350,
+    Math.round(options.beatLengthOverride ?? baseBeat * scale)
+  );
   const lineLength = format === 'LA28_SPRINT' ? 85 : 190;
 
   // Start line tilted by startBiasDeg (- = Pin favored, + = Boat favored)
@@ -239,6 +243,59 @@ export const COURSE: CourseConfig = buildCourse({
   autoScaleToWind: false,
   windSpeedKts: 11.0,
 });
+
+/**
+ * Returns every mark, start/finish pin, course center, and the 100m pre-start corridor corners
+ * that must maintain >= 300m clearance from shore, piers, and breakwaters.
+ */
+export function getCourseClearancePoints(course: CourseConfig): Point2D[] {
+  const pts: Point2D[] = [
+    course.pinEnd,
+    course.rcBoat,
+    course.mark1,
+    course.finishA,
+    course.finishB,
+  ];
+
+  if (course.offsetMark) pts.push(course.offsetMark);
+  if (course.mark2) pts.push(course.mark2);
+  if (course.wingMark) pts.push(course.wingMark);
+  if (course.gateLeft) pts.push(course.gateLeft);
+  if (course.gateRight) pts.push(course.gateRight);
+
+  const startCenter: Point2D = {
+    x: (course.pinEnd.x + course.rcBoat.x) * 0.5,
+    y: (course.pinEnd.y + course.rcBoat.y) * 0.5,
+  };
+  pts.push(startCenter);
+  pts.push({
+    x: (startCenter.x + course.mark1.x) * 0.5,
+    y: (startCenter.y + course.mark1.y) * 0.5,
+  });
+
+  // 100m pre-start staging corridor corners (matching RegattaCanvas 10 deg flare)
+  const dx = course.rcBoat.x - course.pinEnd.x;
+  const dy = course.rcBoat.y - course.pinEnd.y;
+  const lineLen = Math.hypot(dx, dy);
+  if (lineLen > 0) {
+    const lx = dx / lineLen;
+    const ly = dy / lineLen;
+    const nx = dy / lineLen;
+    const ny = -dx / lineLen;
+    const flareTan = Math.tan(degToRad(10));
+    const dist = 100;
+    pts.push({
+      x: course.pinEnd.x + nx * dist - lx * (dist * flareTan),
+      y: course.pinEnd.y + ny * dist - ly * (dist * flareTan),
+    });
+    pts.push({
+      x: course.rcBoat.x + nx * dist + lx * (dist * flareTan),
+      y: course.rcBoat.y + ny * dist + ly * (dist * flareTan),
+    });
+  }
+
+  return pts;
+}
 
 /**
  * Signed perpendicular distance to the start line (+ = behind line / pre-start side, - = OCS / course side)

@@ -17,9 +17,9 @@ export interface FetchedWeatherSummary {
 }
 
 export const DEFAULT_VENUE: VenueConfig = {
-  name: 'San Pedro Outer Harbor (Pier 400)',
-  originLat: 33.715,
-  originLon: -118.268,
+  name: 'San Pedro Outer Harbor Basin',
+  originLat: 33.692,
+  originLon: -118.245,
   date: '2026-07-23',
   hour: 16,
   minute: 54,
@@ -27,8 +27,8 @@ export const DEFAULT_VENUE: VenueConfig = {
 
 export const SAN_PEDRO_2026_VENUE: VenueConfig = {
   name: 'San Pedro 2026-07-23 (LA28 Venue)',
-  originLat: 33.715,
-  originLon: -118.268,
+  originLat: 33.692,
+  originLon: -118.245,
   date: '2026-07-23',
   hour: 16,
   minute: 54,
@@ -46,8 +46,8 @@ export const SAN_PEDRO_OFFLINE_FALLBACK: WeatherConfig = {
 
 export const PALMA_2026_VENUE: VenueConfig = {
   name: 'Palma, Mallorca (Princesa Sofía)',
-  originLat: 39.51,
-  originLon: 2.695,
+  originLat: 39.5,
+  originLon: 2.685,
   date: '2026-04-02',
   hour: 13,
   minute: 30,

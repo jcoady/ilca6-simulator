@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Crosshair, MapPin, Maximize2, Minus, Plus, X } from 'lucide-react';
+import { AlertTriangle, Crosshair, MapPin, Maximize2, Minus, Plus, X } from 'lucide-react';
 import { CourseWeatherDrawer } from './components/CourseWeatherDrawer';
 import { LeaderboardDrawer } from './components/LeaderboardDrawer';
 import { PlaybackBar } from './components/PlaybackBar';
@@ -9,6 +9,11 @@ import { SelectedBoatCard } from './components/SelectedBoatCard';
 import { TopLeftToggles } from './components/TopLeftToggles';
 import { VakarosHud } from './components/VakarosHud';
 import { DEFAULT_VENUE } from './services/openMeteo';
+import {
+  fetchShorelinePolylines,
+  getCachedShorelinePolylines,
+  solveCourseWithShoreClearance,
+} from './services/shoreline';
 import {
   buildCourse,
   getBoatCourseScore,
@@ -49,8 +54,21 @@ export default function App() {
   const [startBiasDeg, setStartBiasDeg] = useState<number>(0);
   const [venue, setVenue] = useState<VenueConfig>(DEFAULT_VENUE);
   const [weather, setWeather] = useState<WeatherConfig>(DEFAULT_WEATHER_CONFIG);
+  const [beatLengthOverride, setBeatLengthOverride] = useState<number | undefined>(
+    undefined
+  );
+  const [shoreMeta, setShoreMeta] = useState<{
+    minShoreDistMeters: number | null;
+    shoreNudgedMeters: number;
+    shoreChecking: boolean;
+  }>({
+    minShoreDistMeters: null,
+    shoreNudgedMeters: 0,
+    shoreChecking: true,
+  });
+  const [shoreToast, setShoreToast] = useState<string | null>(null);
 
-  const course = useMemo(
+  const baseCourse = useMemo(
     () =>
       buildCourse({
         format: courseFormat,
@@ -58,14 +76,32 @@ export default function App() {
         startBiasDeg,
         autoScaleToWind,
         windSpeedKts: weather.windSpeedKts,
+        beatLengthOverride,
       }),
-    [courseFormat, weather.windDir, weather.windSpeedKts, startBiasDeg, autoScaleToWind]
+    [
+      courseFormat,
+      weather.windDir,
+      weather.windSpeedKts,
+      startBiasDeg,
+      autoScaleToWind,
+      beatLengthOverride,
+    ]
   );
 
-  // Pre-generate ghost fleet whenever course or weather configuration changes
+  const course = useMemo(
+    () => ({
+      ...baseCourse,
+      minShoreDistMeters: shoreMeta.minShoreDistMeters,
+      shoreNudgedMeters: shoreMeta.shoreNudgedMeters,
+      shoreChecking: shoreMeta.shoreChecking,
+    }),
+    [baseCourse, shoreMeta]
+  );
+
+  // Pre-generate ghost fleet whenever course geometry or weather configuration changes
   const ghostFleet = useMemo(
-    () => generateGhostFleet(course, weather),
-    [course, weather]
+    () => generateGhostFleet(baseCourse, weather),
+    [baseCourse, weather]
   );
 
   const [raceTime, setRaceTime] = useState<number>(SIM_START_TIME);
@@ -94,6 +130,8 @@ export default function App() {
 
   const mapSyncRef = useRef<RegattaMapHandle | null>(null);
   const canvasControlRef = useRef<RegattaCanvasHandle | null>(null);
+  const placementReqRef = useRef<number>(0);
+  const toastTimerRef = useRef<number | null>(null);
 
   // Refs for smooth 60fps animation loop & keyboard state
   const raceTimeRef = useRef<number>(SIM_START_TIME);
@@ -415,6 +453,153 @@ export default function App() {
     setCameraResetSignal((n) => n + 1);
   }, [truncateHistoryAfter]);
 
+  const showShoreToast = useCallback((msg: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setShoreToast(msg);
+    toastTimerRef.current = window.setTimeout(() => {
+      setShoreToast(null);
+      toastTimerRef.current = null;
+    }, 5500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const validateAndAdjustPlacement = useCallback(
+    async (params: {
+      format: CourseFormat;
+      autoScaleToWind: boolean;
+      startBiasDeg: number;
+      windSpeedKts: number;
+      axisDeg: number;
+      originLat: number;
+      originLon: number;
+      showNudgeToast: boolean;
+      resetRaceIfAdjusted: boolean;
+      weatherSnapshot: WeatherConfig;
+    }) => {
+      const reqId = ++placementReqRef.current;
+      setShoreMeta((prev) => ({
+        ...prev,
+        minShoreDistMeters: null,
+        shoreChecking: true,
+      }));
+
+      const cached = getCachedShorelinePolylines(params.originLat, params.originLon);
+      const fetchRes =
+        cached ?? (await fetchShorelinePolylines(params.originLat, params.originLon));
+
+      if (reqId !== placementReqRef.current) return;
+
+      const solved = solveCourseWithShoreClearance({
+        courseOptions: {
+          format: params.format,
+          axisDeg: params.axisDeg,
+          startBiasDeg: params.startBiasDeg,
+          autoScaleToWind: params.autoScaleToWind,
+          windSpeedKts: params.windSpeedKts,
+        },
+        originLat: params.originLat,
+        originLon: params.originLon,
+        polylines: fetchRes.polylines,
+        overpassOk: fetchRes.overpassOk,
+        checkMapWater: (lat, lon, ringRadiusM) =>
+          mapSyncRef.current?.checkWaterAtLatLon(lat, lon, ringRadiusM) ?? null,
+      });
+
+      if (reqId !== placementReqRef.current) return;
+
+      setShoreMeta({
+        minShoreDistMeters: solved.minShoreDistMeters,
+        shoreNudgedMeters: solved.nudgedMeters,
+        shoreChecking: false,
+      });
+
+      const nextBeatOverride = solved.beatSteppedDown
+        ? solved.course.beatLength
+        : undefined;
+
+      if (solved.nudgedMeters > 0 || solved.beatSteppedDown) {
+        setVenue((prev) => ({
+          ...prev,
+          originLat: solved.originLat,
+          originLon: solved.originLon,
+        }));
+        setBeatLengthOverride(nextBeatOverride);
+
+        if (params.resetRaceIfAdjusted) {
+          const wind0 = getWindAt(SIM_START_TIME, params.weatherSnapshot);
+          const fresh = createInitialPlayerState(wind0, solved.course);
+          historyRef.current.clear();
+          historyRef.current.set(0, fresh);
+          raceTimeRef.current = SIM_START_TIME;
+          playerRef.current = fresh;
+          setRaceTime(SIM_START_TIME);
+          setPlayer(fresh);
+        }
+        setCameraResetSignal((n) => n + 1);
+      }
+
+      if (params.showNudgeToast && (solved.nudgedMeters > 5 || solved.beatSteppedDown)) {
+        const parts: string[] = [];
+        if (solved.nudgedMeters > 5) {
+          parts.push(`Course nudged ${solved.nudgedMeters}m offshore`);
+        } else {
+          parts.push('Course adjusted');
+        }
+        if (solved.beatSteppedDown) {
+          parts.push(`beat scaled to ${Math.round(solved.course.beatLength)}m`);
+        }
+        if (
+          solved.minShoreDistMeters != null &&
+          solved.minShoreDistMeters < 1000
+        ) {
+          showShoreToast(
+            `${parts.join(' & ')} (max clearance ${Math.round(
+              solved.minShoreDistMeters
+            )}m < 1,000m)`
+          );
+        } else {
+          showShoreToast(`${parts.join(' & ')} to maintain ≥ 1,000m shore buffer`);
+        }
+      } else if (
+        params.showNudgeToast &&
+        solved.minShoreDistMeters != null &&
+        solved.minShoreDistMeters < 1000
+      ) {
+        showShoreToast(
+          `Tight shoreline: max clearance ${Math.round(
+            solved.minShoreDistMeters
+          )}m (< 1,000m buffer)`
+        );
+      }
+    },
+    [showShoreToast]
+  );
+
+  // Run initial 1,000m shoreline clearance validation for the default venue on mount
+  useEffect(() => {
+    void validateAndAdjustPlacement({
+      format: 'W2',
+      autoScaleToWind: false,
+      startBiasDeg: 0,
+      windSpeedKts: DEFAULT_WEATHER_CONFIG.windSpeedKts,
+      axisDeg: DEFAULT_WEATHER_CONFIG.windDir,
+      originLat: DEFAULT_VENUE.originLat,
+      originLon: DEFAULT_VENUE.originLon,
+      showNudgeToast: false,
+      resetRaceIfAdjusted: true,
+      weatherSnapshot: DEFAULT_WEATHER_CONFIG,
+    });
+  }, [validateAndAdjustPlacement]);
+
   const handleApplySetup = useCallback(
     (params: {
       format: CourseFormat;
@@ -423,6 +608,7 @@ export default function App() {
       venue: VenueConfig;
       weather: WeatherConfig;
     }) => {
+      setBeatLengthOverride(undefined);
       const nextCourse = buildCourse({
         format: params.format,
         axisDeg: params.weather.windDir,
@@ -450,21 +636,59 @@ export default function App() {
       setToggles((prev) => ({ ...prev, followMyBoat: true }));
       setIsPlaying(true);
       setCameraResetSignal((n) => n + 1);
+
+      void validateAndAdjustPlacement({
+        format: params.format,
+        autoScaleToWind: params.autoScaleToWind,
+        startBiasDeg: params.startBiasDeg,
+        windSpeedKts: params.weather.windSpeedKts,
+        axisDeg: params.weather.windDir,
+        originLat: params.venue.originLat,
+        originLon: params.venue.originLon,
+        showNudgeToast: true,
+        resetRaceIfAdjusted: true,
+        weatherSnapshot: params.weather,
+      });
     },
-    []
+    [validateAndAdjustPlacement]
   );
 
-  const handlePlaceCourseAtLatLon = useCallback((lat: number, lon: number) => {
-    setVenue((prev) => ({
-      ...prev,
-      originLat: Math.round(lat * 100000) / 100000,
-      originLon: Math.round(lon * 100000) / 100000,
-    }));
-    setPlaceOnWaterMode(false);
-    setToggles((prev) => ({ ...prev, followMyBoat: true }));
-    setFollowedBoatId('player');
-    setCameraResetSignal((n) => n + 1);
-  }, []);
+  const handlePlaceCourseAtLatLon = useCallback(
+    (lat: number, lon: number) => {
+      const roundedLat = Math.round(lat * 100000) / 100000;
+      const roundedLon = Math.round(lon * 100000) / 100000;
+      setBeatLengthOverride(undefined);
+      setVenue((prev) => ({
+        ...prev,
+        originLat: roundedLat,
+        originLon: roundedLon,
+      }));
+      setPlaceOnWaterMode(false);
+      setToggles((prev) => ({ ...prev, followMyBoat: true }));
+      setFollowedBoatId('player');
+      setCameraResetSignal((n) => n + 1);
+
+      void validateAndAdjustPlacement({
+        format: courseFormat,
+        autoScaleToWind,
+        startBiasDeg,
+        windSpeedKts: weather.windSpeedKts,
+        axisDeg: weather.windDir,
+        originLat: roundedLat,
+        originLon: roundedLon,
+        showNudgeToast: true,
+        resetRaceIfAdjusted: false,
+        weatherSnapshot: weather,
+      });
+    },
+    [
+      autoScaleToWind,
+      courseFormat,
+      startBiasDeg,
+      validateAndAdjustPlacement,
+      weather,
+    ]
+  );
 
   const handleToggle = useCallback((key: keyof ToggleSettings) => {
     setToggles((prev) => {
@@ -631,6 +855,27 @@ export default function App() {
               onClick={() => setPlaceOnWaterMode(false)}
               className="p-0.5 rounded-full hover:bg-amber-500/40 cursor-pointer"
               aria-label="Cancel place course on water"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Shore Clearance Nudge Warning Toast */}
+      {shoreToast && !placeOnWaterMode && (
+        <div
+          role="status"
+          className="pointer-events-none absolute top-20 left-1/2 -translate-x-1/2 z-30"
+        >
+          <div className="pointer-events-auto flex items-center gap-2.5 px-4 py-2 rounded-xl bg-amber-950/95 text-amber-100 font-medium text-xs shadow-2xl border border-amber-500/60 backdrop-blur-md">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>{shoreToast}</span>
+            <button
+              type="button"
+              onClick={() => setShoreToast(null)}
+              className="p-0.5 rounded-lg hover:bg-amber-800/60 text-amber-300 cursor-pointer"
+              aria-label="Dismiss shoreline buffer notice"
             >
               <X className="w-3.5 h-3.5" />
             </button>

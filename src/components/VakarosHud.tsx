@@ -306,6 +306,27 @@ export const VakarosHud: React.FC<VakarosHudProps> = ({
                 {biasLabel}
               </span>
             </div>
+
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400 font-medium">Shore Buffer</span>
+              {course.shoreChecking ? (
+                <span className="font-mono tabular-nums text-[11px] font-semibold text-slate-400">
+                  Checking...
+                </span>
+              ) : course.minShoreDistMeters == null ? (
+                <span className="font-mono tabular-nums text-[11px] font-semibold text-slate-400">
+                  Map water check
+                </span>
+              ) : course.minShoreDistMeters >= 1000 ? (
+                <span className="font-mono tabular-nums text-[11px] font-semibold text-emerald-400">
+                  &ge; 1000m (min {Math.round(course.minShoreDistMeters)}m)
+                </span>
+              ) : (
+                <span className="font-mono tabular-nums text-[11px] font-semibold text-amber-400">
+                  {Math.round(course.minShoreDistMeters)}m (&lt; 1000m)
+                </span>
+              )}
+            </div>
           </div>
         )}
       </div>
