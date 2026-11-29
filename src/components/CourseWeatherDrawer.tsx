@@ -98,9 +98,9 @@ const DURATION_OPTIONS: {
   label: string;
   subtitle: string;
 }[] = [
-  { id: 15, label: '15 min', subtitle: 'LA28 Sprint' },
-  { id: 30, label: '30 min', subtitle: 'Practice' },
-  { id: 48, label: '45–50 min', subtitle: 'Full Regatta' },
+  { id: 15, label: 'Short (< 20m)', subtitle: '14–16m · Sprint' },
+  { id: 30, label: '30 min', subtitle: 'Practice Race' },
+  { id: 48, label: 'Full (45–50m)', subtitle: 'Championship' },
 ];
 
 export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({

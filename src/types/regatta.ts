@@ -62,6 +62,13 @@ export interface VenueConfig {
   minute: number; // 0..59
 }
 
+export interface ShippingZoneGeo {
+  id: string;
+  label: string;
+  kind: 'polygon' | 'polyline';
+  points: { lat: number; lon: number }[];
+}
+
 export interface Point2D {
   x: number; // East (+m)
   y: number; // North (+m)
@@ -91,6 +98,10 @@ export interface CourseConfig {
   markZoneRadius: number;
   steps: CourseStep[];
   minShoreDistMeters?: number | null;
+  minTssDistMeters?: number | null;
+  outsideTss?: boolean;
+  inSanPedroRacingArea?: boolean;
+  insideRacingAreaBox?: boolean;
   shoreNudgedMeters?: number;
   shoreChecking?: boolean;
 }
@@ -140,6 +151,8 @@ export interface ToggleSettings {
   dirtyAirCones: boolean;
   laylinesAndLadder: boolean;
   leaderLine: boolean;
+  shippingLanes: boolean;
+  racingArea: boolean;
   mapLayer: boolean;
 }
 

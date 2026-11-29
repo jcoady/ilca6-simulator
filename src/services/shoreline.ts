@@ -1,12 +1,113 @@
 import { buildCourse, BuildCourseOptions, getCourseClearancePoints } from '../sim/course';
 import { latLonToMeters, metersToLatLon } from '../sim/math';
-import { CourseConfig, Point2D } from '../types/regatta';
+import { CourseConfig, Point2D, ShippingZoneGeo } from '../types/regatta';
 
 export const SHORE_BUFFER_METERS = 1000;
+export const SAN_PEDRO_SHORE_BUFFER_METERS = 500;
+export const TSS_BUFFER_METERS = 250;
+export const SAN_PEDRO_TSS_BUFFER_METERS = 80;
 const OVERPASS_URL = 'https://overpass-api.de/api/interpreter';
 const OVERPASS_RADIUS_M = 12000;
 const OVERPASS_TIMEOUT_MS = 10500;
 const CACHE_REUSE_RADIUS_M = 2000;
+
+/**
+ * Official ILCA NA / Los Angeles Harbor Area Racing Chart Box
+ * 33° 41.0' N (33.6833°) to 33° 42.0' N (33.7000°)
+ * 118° 17.0' W (-118.2833°) to 118° 15.05' W (-118.2508°)
+ */
+export const SAN_PEDRO_RACING_AREA = {
+  minLat: 33.6833,
+  maxLat: 33.7,
+  minLon: -118.2833,
+  maxLon: -118.2508,
+  centerLat: 33.6917,
+  centerLon: -118.2667,
+} as const;
+
+export function isInSanPedroRacingArea(
+  lat: number,
+  lon: number,
+  padDeg: number = 0.002
+): boolean {
+  return (
+    lat >= SAN_PEDRO_RACING_AREA.minLat - padDeg &&
+    lat <= SAN_PEDRO_RACING_AREA.maxLat + padDeg &&
+    lon >= SAN_PEDRO_RACING_AREA.minLon - padDeg &&
+    lon <= SAN_PEDRO_RACING_AREA.maxLon + padDeg
+  );
+}
+
+const TSS_SEAMARK_TYPES = new Set([
+  'separation_lane',
+  'separation_zone',
+  'separation_boundary',
+  'separation_line',
+  'fairway',
+  'precautionary_area',
+  'deep_water_route',
+]);
+
+/**
+ * Designated Los Angeles Harbor Shipping Channel corridor
+ * (Main Channel -> Pier 400 -> Angels Gate -> SSE outer approach past 33.6700° N)
+ */
+export const BUILTIN_SHIPPING_ZONES: ShippingZoneGeo[] = [
+  {
+    id: 'la-inner-shipping-channel',
+    label: 'SHIPPING CHANNEL',
+    kind: 'polygon',
+    points: [
+      { lat: 33.732, lon: -118.2735 },
+      { lat: 33.7335, lon: -118.2685 },
+      { lat: 33.7195, lon: -118.2605 },
+      { lat: 33.712, lon: -118.245 },
+      { lat: 33.707, lon: -118.2505 },
+      { lat: 33.7155, lon: -118.266 },
+    ],
+  },
+  {
+    id: 'la-pier400-east-channel',
+    label: 'SHIPPING CHANNEL',
+    kind: 'polygon',
+    points: [
+      { lat: 33.7195, lon: -118.2605 },
+      { lat: 33.7175, lon: -118.248 },
+      { lat: 33.7145, lon: -118.2485 },
+      { lat: 33.7155, lon: -118.261 },
+    ],
+  },
+  {
+    id: 'la-outer-shipping-channel',
+    label: 'SHIPPING CHANNEL',
+    kind: 'polygon',
+    points: [
+      { lat: 33.7115, lon: -118.245 },
+      { lat: 33.7075, lon: -118.2505 },
+      { lat: 33.68, lon: -118.2435 },
+      { lat: 33.662, lon: -118.2389 },
+      { lat: 33.662, lon: -118.2274 },
+      { lat: 33.682, lon: -118.2345 },
+    ],
+  },
+];
+
+export function filterShippingZonesForVenue(
+  zones: ShippingZoneGeo[],
+  originLat: number,
+  originLon: number
+): ShippingZoneGeo[] {
+  const nearSanPedro =
+    originLat >= 33.58 &&
+    originLat <= 33.76 &&
+    originLon >= -118.36 &&
+    originLon <= -118.12;
+  if (!nearSanPedro) return zones;
+
+  // In San Pedro / LA Harbor, use ONLY the designated Shipping Channel polygons
+  // so broad OSM precautionary_area tags do not block the official Racing Area.
+  return zones.filter((z) => !z.id.startsWith('osm-'));
+}
 
 export interface GeoPoint {
   lat: number;
@@ -30,8 +131,19 @@ export interface LocalSegment {
   isCoastline: boolean;
 }
 
+interface LocalShippingZone {
+  kind: 'polygon' | 'polyline';
+  points: Point2D[];
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  segments: LocalSegment[];
+}
+
 export interface ShorelineFetchResult {
   polylines: ShorePolyline[];
+  shippingZones: ShippingZoneGeo[];
   overpassOk: boolean;
 }
 
@@ -46,6 +158,10 @@ export interface SolvedCoursePlacement {
   originLat: number;
   originLon: number;
   minShoreDistMeters: number | null;
+  minTssDistMeters: number | null;
+  outsideTss: boolean;
+  inSanPedroRacingArea: boolean;
+  insideRacingAreaBox: boolean;
   nudgedMeters: number;
   beatSteppedDown: boolean;
 }
@@ -54,6 +170,7 @@ interface CacheEntry {
   lat: number;
   lon: number;
   polylines: ShorePolyline[];
+  shippingZones: ShippingZoneGeo[];
   overpassOk: boolean;
 }
 
@@ -67,7 +184,11 @@ function findCachedPolylines(
   for (const entry of shorelineCache) {
     const offset = latLonToMeters(lat, lon, entry.lat, entry.lon);
     if (Math.hypot(offset.x, offset.y) <= CACHE_REUSE_RADIUS_M) {
-      return { polylines: entry.polylines, overpassOk: entry.overpassOk };
+      return {
+        polylines: entry.polylines,
+        shippingZones: entry.shippingZones,
+        overpassOk: entry.overpassOk,
+      };
     }
   }
   return null;
@@ -78,6 +199,16 @@ export function getCachedShorelinePolylines(
   lon: number
 ): ShorelineFetchResult | null {
   return findCachedPolylines(lat, lon);
+}
+
+function isClosedGeoRing(pts: GeoPoint[]): boolean {
+  if (pts.length < 4) return false;
+  const first = pts[0];
+  const last = pts[pts.length - 1];
+  return (
+    Math.abs(first.lat - last.lat) < 1e-6 &&
+    Math.abs(first.lon - last.lon) < 1e-6
+  );
 }
 
 export async function fetchShorelinePolylines(
@@ -101,6 +232,7 @@ export async function fetchShorelinePolylines(
   nwr["natural"~"^(coastline|land|rock|reef|shoal|beach|cliff)$"](around:${OVERPASS_RADIUS_M},${originLat.toFixed(5)},${originLon.toFixed(5)});
   nwr["man_made"~"^(breakwater|pier|groyne|jetty|mole|quay|embankment|dyke)$"](around:${OVERPASS_RADIUS_M},${originLat.toFixed(5)},${originLon.toFixed(5)});
   nwr["seamark:type"~"^(breakwater|groin|rock|obstruction|wreck)$"](around:${OVERPASS_RADIUS_M},${originLat.toFixed(5)},${originLon.toFixed(5)});
+  nwr["seamark:type"~"^(separation_lane|separation_zone|separation_boundary|separation_line|fairway|precautionary_area|deep_water_route)$"](around:${OVERPASS_RADIUS_M},${originLat.toFixed(5)},${originLon.toFixed(5)});
 );
 out geom;`;
 
@@ -120,9 +252,15 @@ out geom;`;
       const json = (await res.json()) as {
         elements?: {
           type?: string;
+          id?: number;
           lat?: number;
           lon?: number;
-          tags?: { natural?: string; man_made?: string; 'seamark:type'?: string };
+          tags?: {
+            name?: string;
+            natural?: string;
+            man_made?: string;
+            'seamark:type'?: string;
+          };
           geometry?: { lat: number; lon: number }[];
           members?: {
             type?: string;
@@ -134,7 +272,51 @@ out geom;`;
       };
 
       const polylines: ShorePolyline[] = [];
+      const shippingZones: ShippingZoneGeo[] = [];
+
       for (const el of json.elements ?? []) {
+        const seamarkType = el.tags?.['seamark:type'] ?? '';
+        const isTss = TSS_SEAMARK_TYPES.has(seamarkType);
+
+        if (isTss) {
+          const zoneLabel =
+            el.tags?.name ||
+            `SHIPPING LANE / TSS (${seamarkType.replace(/_/g, ' ').toUpperCase()})`;
+
+          if (
+            el.type === 'way' &&
+            Array.isArray(el.geometry) &&
+            el.geometry.length >= 2
+          ) {
+            const pts = el.geometry.map((g) => ({ lat: g.lat, lon: g.lon }));
+            const closed = isClosedGeoRing(pts);
+            shippingZones.push({
+              id: `osm-way-${el.id ?? shippingZones.length}`,
+              label: zoneLabel,
+              kind: closed ? 'polygon' : 'polyline',
+              points: closed ? pts.slice(0, -1) : pts,
+            });
+          } else if (el.type === 'relation' && Array.isArray(el.members)) {
+            el.members.forEach((m, mIdx) => {
+              if (
+                m.type === 'way' &&
+                Array.isArray(m.geometry) &&
+                m.geometry.length >= 2
+              ) {
+                const pts = m.geometry.map((g) => ({ lat: g.lat, lon: g.lon }));
+                const closed = isClosedGeoRing(pts);
+                shippingZones.push({
+                  id: `osm-rel-${el.id ?? 'r'}-${mIdx}`,
+                  label: zoneLabel,
+                  kind: closed ? 'polygon' : 'polyline',
+                  points: closed ? pts.slice(0, -1) : pts,
+                });
+              }
+            });
+          }
+          continue;
+        }
+
         const isCoast = el.tags?.natural === 'coastline';
         if (
           el.type === 'node' &&
@@ -183,16 +365,17 @@ out geom;`;
         lat: originLat,
         lon: originLon,
         polylines,
+        shippingZones,
         overpassOk: true,
       });
 
-      return { polylines, overpassOk: true };
+      return { polylines, shippingZones, overpassOk: true };
     } catch (err) {
       console.warn(
-        '[Shoreline] Overpass fetch unavailable, falling back to MapLibre water check:',
+        '[Shoreline] Overpass fetch unavailable, falling back to MapLibre & built-in TSS zones:',
         err instanceof Error ? err.message : err
       );
-      return { polylines: [], overpassOk: false };
+      return { polylines: [], shippingZones: [], overpassOk: false };
     } finally {
       clearTimeout(timer);
       inFlightFetches.delete(key);
@@ -262,6 +445,73 @@ export function polylinesToLocalSegments(
   return segments;
 }
 
+function shippingZonesToLocal(
+  zones: ShippingZoneGeo[],
+  originLat: number,
+  originLon: number
+): LocalShippingZone[] {
+  const local: LocalShippingZone[] = [];
+
+  for (const z of zones) {
+    if (z.points.length < 2) continue;
+    const pts = z.points.map((p) =>
+      latLonToMeters(p.lat, p.lon, originLat, originLon)
+    );
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const p of pts) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+
+    // Skip built-in zones far from this venue (> 60 km away)
+    if (
+      maxX < -60000 ||
+      minX > 60000 ||
+      maxY < -60000 ||
+      minY > 60000
+    ) {
+      continue;
+    }
+
+    const segments: LocalSegment[] = [];
+    const edgeCount = z.kind === 'polygon' ? pts.length : pts.length - 1;
+    for (let i = 0; i < edgeCount; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      if (Math.hypot(b.x - a.x, b.y - a.y) > 0.05) {
+        segments.push({
+          ax: a.x,
+          ay: a.y,
+          bx: b.x,
+          by: b.y,
+          minX: Math.min(a.x, b.x),
+          maxX: Math.max(a.x, b.x),
+          minY: Math.min(a.y, b.y),
+          maxY: Math.max(a.y, b.y),
+          isCoastline: false,
+        });
+      }
+    }
+
+    local.push({
+      kind: z.kind,
+      points: pts,
+      minX,
+      maxX,
+      minY,
+      maxY,
+      segments,
+    });
+  }
+
+  return local;
+}
+
 function pointToSegmentInfo(
   px: number,
   py: number,
@@ -281,6 +531,22 @@ function pointToSegmentInfo(
   const cx = ax + t * dx;
   const cy = ay + t * dy;
   return { dist: Math.hypot(px - cx, py - cy), cx, cy, t };
+}
+
+function isPointInPolygon(px: number, py: number, poly: Point2D[]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].x;
+    const yi = poly[i].y;
+    const xj = poly[j].x;
+    const yj = poly[j].y;
+
+    const intersect =
+      yi > py !== yj > py &&
+      px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
 }
 
 /**
@@ -321,7 +587,6 @@ function isPointOnWaterSideCoastline(
 
   if (bestIdx < 0 || bestDist > 10500) return true;
 
-  // If closest point is on a shared vertex, average the unit left normals of incident coastline segments
   if (bestT <= 0.001 || bestT >= 0.999) {
     let nxSum = 0;
     let nySum = 0;
@@ -347,7 +612,6 @@ function isPointOnWaterSideCoastline(
   const seg = coastSegments[bestIdx];
   const dx = seg.bx - seg.ax;
   const dy = seg.by - seg.ay;
-  // Left normal of A->B is (-dy, dx) pointing to water
   return (px - bestCx) * -dy + (py - bestCy) * dx >= 0;
 }
 
@@ -357,12 +621,41 @@ function evaluateCandidateClearance(
   dy: number,
   segments: LocalSegment[],
   coastSegments: LocalSegment[],
+  shippingZones: LocalShippingZone[],
   originLat: number,
   originLon: number,
+  shoreBufferMeters: number,
+  tssBufferMeters: number,
+  racingBox?: { minX: number; maxX: number; minY: number; maxY: number },
   checkMapWater?: MapWaterChecker
-): { minDist: number; onWater: boolean } {
+): {
+  minDist: number;
+  onWater: boolean;
+  minTssDist: number;
+  outsideTss: boolean;
+  insideBox: boolean;
+} {
   let minDist = Infinity;
   let onWater = true;
+  let minTssDist = Infinity;
+  let outsideTss = true;
+  let insideBox = true;
+
+  if (racingBox) {
+    for (let i = 0; i < basePoints.length; i++) {
+      const px = basePoints[i].x + dx;
+      const py = basePoints[i].y + dy;
+      if (
+        px < racingBox.minX ||
+        px > racingBox.maxX ||
+        py < racingBox.minY ||
+        py > racingBox.maxY
+      ) {
+        insideBox = false;
+        break;
+      }
+    }
+  }
 
   if (segments.length > 0) {
     for (let i = 0; i < basePoints.length; i++) {
@@ -389,17 +682,76 @@ function evaluateCandidateClearance(
         minDist = ptMin;
       }
 
-      if (coastSegments.length > 0 && !isPointOnWaterSideCoastline(px, py, coastSegments)) {
+      if (
+        coastSegments.length > 0 &&
+        !isPointOnWaterSideCoastline(px, py, coastSegments)
+      ) {
         onWater = false;
       }
     }
   }
 
+  // Shipping Channel / TSS exclusion check
+  if (shippingZones.length > 0) {
+    for (let i = 0; i < basePoints.length; i++) {
+      const px = basePoints[i].x + dx;
+      const py = basePoints[i].y + dy;
+
+      for (let z = 0; z < shippingZones.length; z++) {
+        const zone = shippingZones[z];
+        if (
+          px < zone.minX - minTssDist ||
+          px > zone.maxX + minTssDist ||
+          py < zone.minY - minTssDist ||
+          py > zone.maxY + minTssDist
+        ) {
+          continue;
+        }
+
+        if (
+          zone.kind === 'polygon' &&
+          px >= zone.minX &&
+          px <= zone.maxX &&
+          py >= zone.minY &&
+          py <= zone.maxY &&
+          isPointInPolygon(px, py, zone.points)
+        ) {
+          outsideTss = false;
+          minTssDist = 0;
+          break;
+        }
+
+        for (let s = 0; s < zone.segments.length; s++) {
+          const seg = zone.segments[s];
+          if (
+            px < seg.minX - minTssDist ||
+            px > seg.maxX + minTssDist ||
+            py < seg.minY - minTssDist ||
+            py > seg.maxY + minTssDist
+          ) {
+            continue;
+          }
+          const info = pointToSegmentInfo(px, py, seg.ax, seg.ay, seg.bx, seg.by);
+          if (info.dist < minTssDist) {
+            minTssDist = info.dist;
+          }
+        }
+      }
+
+      if (!outsideTss) break;
+    }
+
+    if (minTssDist <= tssBufferMeters) {
+      outsideTss = false;
+    }
+  }
+
   // Backup / fallback check against MapLibre's rendered water vs land/pier/breakwater features
-  // Runs when Overpass has no geometry OR when Overpass clearance passed (> 1000m) to verify no unmapped obstructions
   if (
     checkMapWater &&
-    (segments.length === 0 || (onWater && minDist > SHORE_BUFFER_METERS + 0.5))
+    outsideTss &&
+    insideBox &&
+    (segments.length === 0 || (onWater && minDist >= shoreBufferMeters))
   ) {
     for (let i = 0; i < basePoints.length; i++) {
       const px = basePoints[i].x + dx;
@@ -413,7 +765,7 @@ function evaluateCandidateClearance(
         }
         break;
       }
-      const ringOk = checkMapWater(lat, lon, SHORE_BUFFER_METERS);
+      const ringOk = checkMapWater(lat, lon, shoreBufferMeters);
       if (ringOk === false) {
         onWater = false;
         if (segments.length === 0) {
@@ -424,7 +776,32 @@ function evaluateCandidateClearance(
     }
   }
 
-  return { minDist, onWater };
+  return { minDist, onWater, minTssDist, outsideTss, insideBox };
+}
+
+function isBetterFallback(
+  cand: {
+    insideBox: boolean;
+    onWater: boolean;
+    outsideTss: boolean;
+    minDist: number;
+    minTssDist: number;
+  },
+  cur: {
+    insideBox: boolean;
+    onWater: boolean;
+    outsideTss: boolean;
+    minDist: number;
+    minTssDist: number;
+  }
+): boolean {
+  const candValidAll = cand.insideBox && cand.onWater && cand.outsideTss;
+  const curValidAll = cur.insideBox && cur.onWater && cur.outsideTss;
+  if (candValidAll !== curValidAll) return candValidAll;
+  if (cand.insideBox !== cur.insideBox) return cand.insideBox;
+  if (cand.onWater !== cur.onWater) return cand.onWater;
+  if (cand.outsideTss !== cur.outsideTss) return cand.outsideTss;
+  return cand.minDist > cur.minDist;
 }
 
 export function solveCourseWithShoreClearance(params: {
@@ -432,6 +809,7 @@ export function solveCourseWithShoreClearance(params: {
   originLat: number;
   originLon: number;
   polylines: ShorePolyline[];
+  shippingZones?: ShippingZoneGeo[];
   overpassOk?: boolean;
   checkMapWater?: MapWaterChecker;
 }): SolvedCoursePlacement {
@@ -440,25 +818,76 @@ export function solveCourseWithShoreClearance(params: {
     originLat,
     originLon,
     polylines,
+    shippingZones = BUILTIN_SHIPPING_ZONES,
     overpassOk = false,
     checkMapWater,
   } = params;
+
+  const inSanPedroBox = isInSanPedroRacingArea(originLat, originLon);
+  const shoreBuffer = inSanPedroBox
+    ? SAN_PEDRO_SHORE_BUFFER_METERS
+    : SHORE_BUFFER_METERS;
+  const tssBuffer = inSanPedroBox
+    ? SAN_PEDRO_TSS_BUFFER_METERS
+    : TSS_BUFFER_METERS;
+
+  const filteredZones = filterShippingZonesForVenue(
+    shippingZones,
+    originLat,
+    originLon
+  );
   const segments = polylinesToLocalSegments(polylines, originLat, originLon);
   const coastSegments = segments.filter((s) => s.isCoastline);
+  const localShipping = shippingZonesToLocal(
+    filteredZones,
+    originLat,
+    originLon
+  );
+
+  const racingBox = inSanPedroBox
+    ? (() => {
+        const sw = latLonToMeters(
+          SAN_PEDRO_RACING_AREA.minLat,
+          SAN_PEDRO_RACING_AREA.minLon,
+          originLat,
+          originLon
+        );
+        const ne = latLonToMeters(
+          SAN_PEDRO_RACING_AREA.maxLat,
+          SAN_PEDRO_RACING_AREA.maxLon,
+          originLat,
+          originLon
+        );
+        return { minX: sw.x, maxX: ne.x, minY: sw.y, maxY: ne.y };
+      })()
+    : undefined;
 
   const initialCourse = buildCourse(courseOptions);
 
-  if (segments.length === 0 && !checkMapWater) {
+  if (
+    !inSanPedroBox &&
+    segments.length === 0 &&
+    localShipping.length === 0 &&
+    !checkMapWater
+  ) {
     const openOceanDist = overpassOk ? OVERPASS_RADIUS_M : null;
     return {
       course: {
         ...initialCourse,
         minShoreDistMeters: openOceanDist,
+        minTssDistMeters: null,
+        outsideTss: true,
+        inSanPedroRacingArea: false,
+        insideRacingAreaBox: true,
         shoreNudgedMeters: 0,
       },
       originLat,
       originLon,
       minShoreDistMeters: openOceanDist,
+      minTssDistMeters: null,
+      outsideTss: true,
+      inSanPedroRacingArea: false,
+      insideRacingAreaBox: true,
       nudgedMeters: 0,
       beatSteppedDown: false,
     };
@@ -466,7 +895,7 @@ export function solveCourseWithShoreClearance(params: {
 
   // Beat lengths to test: full configured length first, then step down to 350m min if needed
   const beatLengths: number[] = [initialCourse.beatLength];
-  for (let b = initialCourse.beatLength - 35; b > 350; b -= 35) {
+  for (let b = initialCourse.beatLength - 50; b > 350; b -= 50) {
     beatLengths.push(b);
   }
   if (initialCourse.beatLength > 350) {
@@ -478,7 +907,10 @@ export function solveCourseWithShoreClearance(params: {
     dx: number;
     dy: number;
     minDist: number;
+    minTssDist: number;
     onWater: boolean;
+    outsideTss: boolean;
+    insideBox: boolean;
     beatSteppedDown: boolean;
   } | null = null;
 
@@ -497,14 +929,20 @@ export function solveCourseWithShoreClearance(params: {
       0,
       segments,
       coastSegments,
+      localShipping,
       originLat,
       originLon,
+      shoreBuffer,
+      tssBuffer,
+      racingBox,
       checkMapWater
     );
 
     const zeroClear =
+      zeroEval.insideBox &&
       zeroEval.onWater &&
-      (segments.length === 0 || zeroEval.minDist > SHORE_BUFFER_METERS + 0.5);
+      zeroEval.outsideTss &&
+      (segments.length === 0 || zeroEval.minDist >= shoreBuffer);
 
     if (zeroClear) {
       const reportedDist =
@@ -513,43 +951,189 @@ export function solveCourseWithShoreClearance(params: {
           : overpassOk
           ? OVERPASS_RADIUS_M
           : null;
+      const reportedTssDist = Number.isFinite(zeroEval.minTssDist)
+        ? Math.round(zeroEval.minTssDist)
+        : null;
       return {
         course: {
           ...candCourse,
           minShoreDistMeters: reportedDist,
+          minTssDistMeters: reportedTssDist,
+          outsideTss: true,
+          inSanPedroRacingArea: inSanPedroBox,
+          insideRacingAreaBox: true,
           shoreNudgedMeters: 0,
         },
         originLat,
         originLon,
         minShoreDistMeters: reportedDist,
+        minTssDistMeters: reportedTssDist,
+        outsideTss: true,
+        inSanPedroRacingArea: inSanPedroBox,
+        insideRacingAreaBox: true,
         nudgedMeters: 0,
         beatSteppedDown: bIdx > 0,
       };
     }
 
-    if (
-      !fallbackBest ||
-      (zeroEval.onWater && !fallbackBest.onWater) ||
-      (zeroEval.onWater === fallbackBest.onWater &&
-        zeroEval.minDist > fallbackBest.minDist)
-    ) {
+    if (!fallbackBest || isBetterFallback(zeroEval, fallbackBest)) {
       fallbackBest = {
         course: candCourse,
         dx: 0,
         dy: 0,
         minDist: zeroEval.minDist,
+        minTssDist: zeroEval.minTssDist,
         onWater: zeroEval.onWater,
+        outsideTss: zeroEval.outsideTss,
+        insideBox: zeroEval.insideBox,
         beatSteppedDown: bIdx > 0,
       };
     }
 
-    // 2. Expanding spiral search out to 8,000m in 200m steps across 16 angles
-    // Picks the seaward / open-water direction with maximum clearance at the smallest valid radius
+    if (inSanPedroBox && racingBox) {
+      // Constrained search strictly inside the San Pedro Racing Area box
+      let cMinX = Infinity;
+      let cMaxX = -Infinity;
+      let cMinY = Infinity;
+      let cMaxY = -Infinity;
+      for (const p of basePoints) {
+        if (p.x < cMinX) cMinX = p.x;
+        if (p.x > cMaxX) cMaxX = p.x;
+        if (p.y < cMinY) cMinY = p.y;
+        if (p.y > cMaxY) cMaxY = p.y;
+      }
+
+      const inset = 12;
+      const dxMin = racingBox.minX + inset - cMinX;
+      const dxMax = racingBox.maxX - inset - cMaxX;
+      const dyMin = racingBox.minY + inset - cMinY;
+      const dyMax = racingBox.maxY - inset - cMaxY;
+
+      if (dxMin <= dxMax && dyMin <= dyMax) {
+        const centerDx = (dxMin + dxMax) * 0.5;
+        const centerDy = (dyMin + dyMax) * 0.5;
+        const candidates: { dx: number; dy: number; distCenter: number }[] = [];
+        const steps = 8;
+        for (let ix = 0; ix <= steps; ix++) {
+          const dx = dxMin + ((dxMax - dxMin) * ix) / steps;
+          for (let iy = 0; iy <= steps; iy++) {
+            const dy = dyMin + ((dyMax - dyMin) * iy) / steps;
+            candidates.push({
+              dx,
+              dy,
+              distCenter: Math.hypot(dx - centerDx, dy - centerDy),
+            });
+          }
+        }
+        candidates.sort((a, b) => a.distCenter - b.distCenter);
+
+        let bestInside: {
+          dx: number;
+          dy: number;
+          minDist: number;
+          minTssDist: number;
+        } | null = null;
+
+        for (const cand of candidates) {
+          const evalRes = evaluateCandidateClearance(
+            basePoints,
+            cand.dx,
+            cand.dy,
+            segments,
+            coastSegments,
+            localShipping,
+            originLat,
+            originLon,
+            shoreBuffer,
+            tssBuffer,
+            racingBox,
+            checkMapWater
+          );
+
+          if (!fallbackBest || isBetterFallback(evalRes, fallbackBest)) {
+            fallbackBest = {
+              course: candCourse,
+              dx: cand.dx,
+              dy: cand.dy,
+              minDist: evalRes.minDist,
+              minTssDist: evalRes.minTssDist,
+              onWater: evalRes.onWater,
+              outsideTss: evalRes.outsideTss,
+              insideBox: evalRes.insideBox,
+              beatSteppedDown: bIdx > 0,
+            };
+          }
+
+          const passes =
+            evalRes.insideBox &&
+            evalRes.onWater &&
+            evalRes.outsideTss &&
+            (segments.length === 0 || evalRes.minDist >= shoreBuffer);
+
+          if (passes) {
+            // Prefer centered placement inside the Racing Area box with healthy shore clearance
+            bestInside = {
+              dx: cand.dx,
+              dy: cand.dy,
+              minDist: evalRes.minDist,
+              minTssDist: evalRes.minTssDist,
+            };
+            break;
+          }
+        }
+
+        if (bestInside) {
+          const nudged = metersToLatLon(
+            bestInside.dx,
+            bestInside.dy,
+            originLat,
+            originLon
+          );
+          const nudgedMeters = Math.round(
+            Math.hypot(bestInside.dx, bestInside.dy)
+          );
+          const reportedDist =
+            segments.length > 0 && Number.isFinite(bestInside.minDist)
+              ? Math.round(bestInside.minDist)
+              : overpassOk
+              ? OVERPASS_RADIUS_M
+              : null;
+          const reportedTssDist = Number.isFinite(bestInside.minTssDist)
+            ? Math.round(bestInside.minTssDist)
+            : null;
+          return {
+            course: {
+              ...candCourse,
+              minShoreDistMeters: reportedDist,
+              minTssDistMeters: reportedTssDist,
+              outsideTss: true,
+              inSanPedroRacingArea: true,
+              insideRacingAreaBox: true,
+              shoreNudgedMeters: nudgedMeters,
+            },
+            originLat: Math.round(nudged.lat * 100000) / 100000,
+            originLon: Math.round(nudged.lon * 100000) / 100000,
+            minShoreDistMeters: reportedDist,
+            minTssDistMeters: reportedTssDist,
+            outsideTss: true,
+            inSanPedroRacingArea: true,
+            insideRacingAreaBox: true,
+            nudgedMeters,
+            beatSteppedDown: bIdx > 0,
+          };
+        }
+      }
+      // If this beat length didn't fit inside the Racing Area box, step down beat length
+      continue;
+    }
+
+    // 2. Generic venues: Expanding spiral search out to 8,000m in 200m steps across 16 angles
     for (let r = 200; r <= 8000; r += 200) {
       let bestAtRadius: {
         dx: number;
         dy: number;
         minDist: number;
+        minTssDist: number;
       } | null = null;
 
       for (let k = 0; k < 16; k++) {
@@ -562,33 +1146,41 @@ export function solveCourseWithShoreClearance(params: {
           dy,
           segments,
           coastSegments,
+          localShipping,
           originLat,
           originLon,
+          shoreBuffer,
+          tssBuffer,
+          undefined,
           checkMapWater
         );
 
-        if (
-          !fallbackBest ||
-          (evalRes.onWater && !fallbackBest.onWater) ||
-          (evalRes.onWater === fallbackBest.onWater &&
-            evalRes.minDist > fallbackBest.minDist)
-        ) {
+        if (!fallbackBest || isBetterFallback(evalRes, fallbackBest)) {
           fallbackBest = {
             course: candCourse,
             dx,
             dy,
             minDist: evalRes.minDist,
+            minTssDist: evalRes.minTssDist,
             onWater: evalRes.onWater,
+            outsideTss: evalRes.outsideTss,
+            insideBox: true,
             beatSteppedDown: bIdx > 0,
           };
         }
 
         const passes =
           evalRes.onWater &&
-          (segments.length === 0 || evalRes.minDist > SHORE_BUFFER_METERS + 0.5);
+          evalRes.outsideTss &&
+          (segments.length === 0 || evalRes.minDist > shoreBuffer + 0.5);
         if (passes) {
           if (!bestAtRadius || evalRes.minDist > bestAtRadius.minDist) {
-            bestAtRadius = { dx, dy, minDist: evalRes.minDist };
+            bestAtRadius = {
+              dx,
+              dy,
+              minDist: evalRes.minDist,
+              minTssDist: evalRes.minTssDist,
+            };
           }
         }
       }
@@ -609,15 +1201,26 @@ export function solveCourseWithShoreClearance(params: {
             : overpassOk
             ? OVERPASS_RADIUS_M
             : null;
+        const reportedTssDist = Number.isFinite(bestAtRadius.minTssDist)
+          ? Math.round(bestAtRadius.minTssDist)
+          : null;
         return {
           course: {
             ...candCourse,
             minShoreDistMeters: reportedDist,
+            minTssDistMeters: reportedTssDist,
+            outsideTss: true,
+            inSanPedroRacingArea: false,
+            insideRacingAreaBox: true,
             shoreNudgedMeters: nudgedMeters,
           },
           originLat: Math.round(nudged.lat * 100000) / 100000,
           originLon: Math.round(nudged.lon * 100000) / 100000,
           minShoreDistMeters: reportedDist,
+          minTssDistMeters: reportedTssDist,
+          outsideTss: true,
+          inSanPedroRacingArea: false,
+          insideRacingAreaBox: true,
           nudgedMeters,
           beatSteppedDown: bIdx > 0,
         };
@@ -625,13 +1228,16 @@ export function solveCourseWithShoreClearance(params: {
     }
   }
 
-  // Fallback: place at best offshore water spot found
+  // Fallback: place at best spot found
   const best = fallbackBest ?? {
     course: initialCourse,
     dx: 0,
     dy: 0,
     minDist: Infinity,
+    minTssDist: Infinity,
     onWater: true,
+    outsideTss: true,
+    insideBox: true,
     beatSteppedDown: false,
   };
   const nudged = metersToLatLon(best.dx, best.dy, originLat, originLon);
@@ -642,16 +1248,27 @@ export function solveCourseWithShoreClearance(params: {
       : overpassOk && best.onWater
       ? OVERPASS_RADIUS_M
       : null;
+  const reportedTssDist = Number.isFinite(best.minTssDist)
+    ? Math.round(best.minTssDist)
+    : null;
 
   return {
     course: {
       ...best.course,
       minShoreDistMeters: reportedDist,
+      minTssDistMeters: reportedTssDist,
+      outsideTss: best.outsideTss,
+      inSanPedroRacingArea: inSanPedroBox,
+      insideRacingAreaBox: best.insideBox,
       shoreNudgedMeters: nudgedMeters,
     },
     originLat: Math.round(nudged.lat * 100000) / 100000,
     originLon: Math.round(nudged.lon * 100000) / 100000,
     minShoreDistMeters: reportedDist,
+    minTssDistMeters: reportedTssDist,
+    outsideTss: best.outsideTss,
+    inSanPedroRacingArea: inSanPedroBox,
+    insideRacingAreaBox: best.insideBox,
     nudgedMeters,
     beatSteppedDown: best.beatSteppedDown,
   };

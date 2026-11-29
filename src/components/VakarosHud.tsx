@@ -307,25 +307,105 @@ export const VakarosHud: React.FC<VakarosHudProps> = ({
               </span>
             </div>
 
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400 font-medium">Clearance</span>
+            <div className="flex items-start justify-between gap-2">
+              <span className="text-slate-400 font-medium shrink-0">Clearance</span>
               {course.shoreChecking ? (
                 <span className="font-mono tabular-nums text-[11px] font-semibold text-slate-400">
                   Checking...
                 </span>
-              ) : course.minShoreDistMeters == null ? (
-                <span className="font-mono tabular-nums text-[11px] font-semibold text-slate-400">
-                  Map water check
-                </span>
-              ) : course.minShoreDistMeters > 1000 ? (
-                <span className="font-mono tabular-nums text-[11px] font-semibold text-emerald-400">
-                  min {Math.round(course.minShoreDistMeters)}m (&gt; 1000m ✓)
-                </span>
-              ) : (
-                <span className="font-mono tabular-nums text-[11px] font-semibold text-amber-400">
-                  min {Math.round(course.minShoreDistMeters)}m (&le; 1000m)
-                </span>
-              )}
+              ) : (() => {
+                if (course.inSanPedroRacingArea) {
+                  const inBox = course.insideRacingAreaBox !== false;
+                  const channelOk = course.outsideTss !== false;
+                  const shoreOk =
+                    course.minShoreDistMeters == null ||
+                    course.minShoreDistMeters >= 500;
+                  const shoreLabel =
+                    course.minShoreDistMeters != null
+                      ? `Min shore / breakwater: ${Math.round(
+                          course.minShoreDistMeters
+                        )} m`
+                      : 'Shore / breakwater: >= 500 m';
+                  const tip = [
+                    shoreLabel,
+                    course.minTssDistMeters != null
+                      ? `Min Shipping Channel: ${Math.round(course.minTssDistMeters)} m`
+                      : 'Clear of Shipping Channel',
+                  ].join(' · ');
+
+                  if (inBox && channelOk) {
+                    return (
+                      <div title={tip} className="text-right leading-tight">
+                        <div
+                          className={`font-mono tabular-nums text-[10px] font-semibold ${
+                            shoreOk ? 'text-emerald-400' : 'text-amber-400'
+                          }`}
+                        >
+                          In Racing Area ✓ | Clear of Shipping Channel ✓
+                        </div>
+                        <div className="font-mono tabular-nums text-[10px] text-slate-400 mt-0.5">
+                          {shoreLabel}
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div title={tip} className="text-right leading-tight">
+                      <div className="font-mono tabular-nums text-[10px] font-semibold text-amber-400">
+                        {!channelOk
+                          ? 'In/Near Shipping Channel'
+                          : 'Outside Racing Area Bounds'}
+                      </div>
+                      <div className="font-mono tabular-nums text-[10px] text-slate-400 mt-0.5">
+                        {shoreLabel}
+                      </div>
+                    </div>
+                  );
+                }
+
+                const shoreOk =
+                  course.minShoreDistMeters == null ||
+                  course.minShoreDistMeters > 1000;
+                const tssOk = course.outsideTss !== false;
+                const tip = [
+                  course.minShoreDistMeters != null
+                    ? `Min shore/breakwater: ${Math.round(course.minShoreDistMeters)}m`
+                    : 'Shore: Map check',
+                  course.minTssDistMeters != null
+                    ? `Min TSS/lane: ${Math.round(course.minTssDistMeters)}m`
+                    : 'Outside TSS',
+                ].join(' · ');
+
+                if (shoreOk && tssOk) {
+                  return (
+                    <span
+                      title={tip}
+                      className="font-mono tabular-nums text-[10.5px] font-semibold text-emerald-400 text-right"
+                    >
+                      &gt; 1000m Shore | Outside TSS ✓
+                    </span>
+                  );
+                }
+                if (!tssOk) {
+                  return (
+                    <span
+                      title={tip}
+                      className="font-mono tabular-nums text-[10.5px] font-semibold text-amber-400 text-right"
+                    >
+                      Near/In TSS (&le; 250m)
+                    </span>
+                  );
+                }
+                return (
+                  <span
+                    title={tip}
+                    className="font-mono tabular-nums text-[10.5px] font-semibold text-amber-400 text-right"
+                  >
+                    {Math.round(course.minShoreDistMeters ?? 0)}m Shore | Outside TSS ✓
+                  </span>
+                );
+              })()}
             </div>
           </div>
         )}

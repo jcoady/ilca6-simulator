@@ -10,7 +10,9 @@ import { TopLeftToggles } from './components/TopLeftToggles';
 import { VakarosHud } from './components/VakarosHud';
 import { DEFAULT_VENUE } from './services/openMeteo';
 import {
+  BUILTIN_SHIPPING_ZONES,
   fetchShorelinePolylines,
+  filterShippingZonesForVenue,
   getCachedShorelinePolylines,
   solveCourseWithShoreClearance,
 } from './services/shoreline';
@@ -42,6 +44,7 @@ import {
   PlaybackSpeed,
   PlayerBoatState,
   RankedBoatEntry,
+  ShippingZoneGeo,
   TargetRaceDuration,
   ToggleSettings,
   TopBoatBadge,
@@ -64,13 +67,31 @@ export default function App() {
   );
   const [shoreMeta, setShoreMeta] = useState<{
     minShoreDistMeters: number | null;
+    minTssDistMeters: number | null;
+    outsideTss: boolean;
+    inSanPedroRacingArea: boolean;
+    insideRacingAreaBox: boolean;
     shoreNudgedMeters: number;
     shoreChecking: boolean;
   }>({
     minShoreDistMeters: null,
+    minTssDistMeters: null,
+    outsideTss: true,
+    inSanPedroRacingArea: true,
+    insideRacingAreaBox: true,
     shoreNudgedMeters: 0,
     shoreChecking: true,
   });
+  const [overpassShippingZones, setOverpassShippingZones] = useState<ShippingZoneGeo[]>([]);
+  const activeShippingZones = useMemo(
+    () =>
+      filterShippingZonesForVenue(
+        [...BUILTIN_SHIPPING_ZONES, ...overpassShippingZones],
+        venue.originLat,
+        venue.originLon
+      ),
+    [overpassShippingZones, venue.originLat, venue.originLon]
+  );
   const [shoreToast, setShoreToast] = useState<string | null>(null);
 
   const baseCourse = useMemo(
@@ -111,6 +132,10 @@ export default function App() {
       ...baseCourse,
       simEndTime: dynamicSimEndTime,
       minShoreDistMeters: shoreMeta.minShoreDistMeters,
+      minTssDistMeters: shoreMeta.minTssDistMeters,
+      outsideTss: shoreMeta.outsideTss,
+      inSanPedroRacingArea: shoreMeta.inSanPedroRacingArea,
+      insideRacingAreaBox: shoreMeta.insideRacingAreaBox,
       shoreNudgedMeters: shoreMeta.shoreNudgedMeters,
       shoreChecking: shoreMeta.shoreChecking,
     }),
@@ -131,6 +156,8 @@ export default function App() {
     dirtyAirCones: true,
     laylinesAndLadder: true,
     leaderLine: true,
+    shippingLanes: true,
+    racingArea: true,
     mapLayer: true,
   });
 
@@ -512,6 +539,12 @@ export default function App() {
 
       if (reqId !== placementReqRef.current) return;
 
+      setOverpassShippingZones(fetchRes.shippingZones);
+      const combinedShippingZones = [
+        ...BUILTIN_SHIPPING_ZONES,
+        ...fetchRes.shippingZones,
+      ];
+
       const solved = solveCourseWithShoreClearance({
         courseOptions: {
           format: params.format,
@@ -524,6 +557,7 @@ export default function App() {
         originLat: params.originLat,
         originLon: params.originLon,
         polylines: fetchRes.polylines,
+        shippingZones: combinedShippingZones,
         overpassOk: fetchRes.overpassOk,
         checkMapWater: (lat, lon, ringRadiusM) =>
           mapSyncRef.current?.checkWaterAtLatLon(lat, lon, ringRadiusM) ?? null,
@@ -533,6 +567,10 @@ export default function App() {
 
       setShoreMeta({
         minShoreDistMeters: solved.minShoreDistMeters,
+        minTssDistMeters: solved.minTssDistMeters,
+        outsideTss: solved.outsideTss,
+        inSanPedroRacingArea: solved.inSanPedroRacingArea,
+        insideRacingAreaBox: solved.insideRacingAreaBox,
         shoreNudgedMeters: solved.nudgedMeters,
         shoreChecking: false,
       });
@@ -565,27 +603,52 @@ export default function App() {
       if (params.showNudgeToast && (solved.nudgedMeters > 5 || solved.beatSteppedDown)) {
         const parts: string[] = [];
         if (solved.nudgedMeters > 5) {
-          parts.push(`Course nudged ${solved.nudgedMeters}m offshore`);
+          parts.push(
+            solved.inSanPedroRacingArea
+              ? `Course centered (${solved.nudgedMeters}m) inside Racing Area`
+              : `Course nudged ${solved.nudgedMeters}m into clear water`
+          );
         } else {
           parts.push('Course adjusted');
         }
         if (solved.beatSteppedDown) {
           parts.push(`beat scaled to ${Math.round(solved.course.beatLength)}m`);
         }
-        if (
+        if (!solved.outsideTss) {
+          showShoreToast(
+            `${parts.join(' & ')} (${
+              solved.inSanPedroRacingArea
+                ? 'near Shipping Channel'
+                : 'near shipping lane / TSS'
+            })`
+          );
+        } else if (solved.inSanPedroRacingArea) {
+          showShoreToast(
+            `${parts.join(' & ')} · clear of Shipping Channel`
+          );
+        } else if (
           solved.minShoreDistMeters != null &&
           solved.minShoreDistMeters <= 1000
         ) {
           showShoreToast(
-            `${parts.join(' & ')} (max clearance ${Math.round(
+            `${parts.join(' & ')} (max shore clearance ${Math.round(
               solved.minShoreDistMeters
             )}m ≤ 1,000m)`
           );
         } else {
-          showShoreToast(`${parts.join(' & ')} to maintain > 1,000m shore & breakwater clearance`);
+          showShoreToast(
+            `${parts.join(' & ')} to maintain > 1,000m shore & TSS exclusion clearance`
+          );
         }
+      } else if (params.showNudgeToast && !solved.outsideTss) {
+        showShoreToast(
+          solved.inSanPedroRacingArea
+            ? 'Course overlaps or sits near the Shipping Channel'
+            : 'Course overlaps or sits within 250m of a Shipping Lane / TSS'
+        );
       } else if (
         params.showNudgeToast &&
+        !solved.inSanPedroRacingArea &&
         solved.minShoreDistMeters != null &&
         solved.minShoreDistMeters <= 1000
       ) {
@@ -708,6 +771,60 @@ export default function App() {
       startBiasDeg,
       targetDurationMinutes,
       validateAndAdjustPlacement,
+      weather,
+    ]
+  );
+
+  const handleQuickDurationChange = useCallback(
+    (nextDuration: TargetRaceDuration) => {
+      if (nextDuration === targetDurationMinutes) return;
+      setBeatLengthOverride(undefined);
+      const nextCourse = buildCourse({
+        format: courseFormat,
+        axisDeg: weather.windDir,
+        startBiasDeg,
+        autoScaleToWind: true,
+        targetDurationMinutes: nextDuration,
+        windSpeedKts: weather.windSpeedKts,
+      });
+      const wind0 = getWindAt(SIM_START_TIME, weather);
+      const fresh = createInitialPlayerState(wind0, nextCourse);
+
+      setAutoScaleToWind(true);
+      setTargetDurationMinutes(nextDuration);
+      historyRef.current.clear();
+      historyRef.current.set(0, fresh);
+      raceTimeRef.current = SIM_START_TIME;
+      playerRef.current = fresh;
+      setRaceTime(SIM_START_TIME);
+      setPlayer(fresh);
+      setSelectedBoatId(null);
+      setFollowedBoatId('player');
+      setToggles((prev) => ({ ...prev, followMyBoat: true }));
+      setIsPlaying(true);
+      setCameraResetSignal((n) => n + 1);
+
+      void validateAndAdjustPlacement({
+        format: courseFormat,
+        autoScaleToWind: true,
+        targetDurationMinutes: nextDuration,
+        startBiasDeg,
+        windSpeedKts: weather.windSpeedKts,
+        axisDeg: weather.windDir,
+        originLat: venue.originLat,
+        originLon: venue.originLon,
+        showNudgeToast: true,
+        resetRaceIfAdjusted: true,
+        weatherSnapshot: weather,
+      });
+    },
+    [
+      courseFormat,
+      startBiasDeg,
+      targetDurationMinutes,
+      validateAndAdjustPlacement,
+      venue.originLat,
+      venue.originLon,
       weather,
     ]
   );
@@ -856,6 +973,7 @@ export default function App() {
         selectedBoatId={selectedBoatId}
         originLat={venue.originLat}
         originLon={venue.originLon}
+        shippingZones={activeShippingZones}
         mapSyncRef={mapSyncRef}
         mapActive={toggles.mapLayer && mapStatus !== 'error'}
         placeOnWaterMode={placeOnWaterMode}
@@ -909,6 +1027,8 @@ export default function App() {
       <div className="pointer-events-none absolute top-4 left-4 z-20 flex flex-col items-start gap-2.5">
         <TopLeftToggles
           toggles={toggles}
+          targetDurationMinutes={targetDurationMinutes}
+          onChangeDuration={handleQuickDurationChange}
           onToggle={handleToggle}
           onOpenCourseWeather={() => setIsSetupOpen(true)}
         />
@@ -959,8 +1079,8 @@ export default function App() {
         </div>
       )}
 
-      {/* Bottom-Right Zoom & Fit Coast Controls (+ subtle tile error notice if offline) */}
-      <div className="pointer-events-none absolute bottom-[84px] right-4 z-20 flex flex-col items-end gap-1.5">
+      {/* Zoom & Fit Coast Controls (positioned cleanly left of the Vakaros HUD) */}
+      <div className="pointer-events-none absolute bottom-[84px] right-4 md:right-[340px] z-20 flex flex-col items-end gap-1.5">
         {toggles.mapLayer && mapStatus === 'error' && (
           <div className="px-2.5 py-1 rounded-lg bg-amber-950/85 border border-amber-500/50 text-[10px] font-mono text-amber-200 backdrop-blur-md">
             Map tiles unavailable offline

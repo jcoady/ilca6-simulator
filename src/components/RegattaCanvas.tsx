@@ -10,17 +10,25 @@ import {
   CourseConfig,
   PlayerBoatState,
   Point2D,
+  ShippingZoneGeo,
   ToggleSettings,
   TopBoatBadge,
   WindState,
 } from '../types/regatta';
-import { clamp, degToRad, getSignedTwa, metersToLatLon } from '../sim/math';
+import {
+  clamp,
+  degToRad,
+  getSignedTwa,
+  latLonToMeters,
+  metersToLatLon,
+} from '../sim/math';
 import {
   computeDirtyAirCone,
   DirtyAirCone,
   isPointInDirtyAirCone,
 } from '../sim/physics';
 import { getOptimalDownwindTwa, getOptimalUpwindTwa } from '../sim/polar';
+import { SAN_PEDRO_RACING_AREA } from '../services/shoreline';
 import { RegattaMapHandle } from './RegattaMapLayer';
 
 interface CameraState {
@@ -43,6 +51,7 @@ interface RegattaCanvasProps {
   selectedBoatId: string | null;
   originLat: number;
   originLon: number;
+  shippingZones: ShippingZoneGeo[];
   mapSyncRef: React.RefObject<RegattaMapHandle | null>;
   mapActive: boolean;
   placeOnWaterMode: boolean;
@@ -75,6 +84,7 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
       selectedBoatId,
       originLat,
       originLon,
+      shippingZones,
       mapSyncRef,
       mapActive,
       placeOnWaterMode,
@@ -147,6 +157,7 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
       selectedBoatId,
       originLat,
       originLon,
+      shippingZones,
       mapActive,
     });
     renderStateRef.current = {
@@ -163,6 +174,7 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
       selectedBoatId,
       originLat,
       originLon,
+      shippingZones,
       mapActive,
     };
 
@@ -405,6 +417,39 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
     // 2. Grid
     draw100mGrid(ctx, minWX, maxWX, minWY, maxWY, toScreenX, toScreenY, cam.zoom, useTransparentBg);
 
+    // 2a. Official San Pedro RACING AREA rectangle (subtle red dashed border, toggled by Racing Area button)
+    if (s.toggles.racingArea) {
+      drawRacingAreaBox(
+        ctx,
+        s.originLat,
+        s.originLon,
+        minWX,
+        maxWX,
+        minWY,
+        maxWY,
+        toScreenX,
+        toScreenY,
+        cam.zoom
+      );
+    }
+
+    // 2b. Shipping Channel / TSS zones (only rendered when Shipping Channel is toggled ON)
+    if (s.toggles.shippingLanes && s.shippingZones.length > 0) {
+      drawShippingLanes(
+        ctx,
+        s.shippingZones,
+        s.originLat,
+        s.originLon,
+        minWX,
+        maxWX,
+        minWY,
+        maxWY,
+        toScreenX,
+        toScreenY,
+        cam.zoom
+      );
+    }
+
     // 3. Wind Vectors (if toggled ON)
     if (s.toggles.windVectors) {
       drawWindVectors(ctx, minWX, maxWX, minWY, maxWY, toScreenX, toScreenY, s.wind, s.raceTime);
@@ -626,6 +671,249 @@ function draw100mGrid(
       ctx.fillText(step >= 1000 ? `${y / 1000}km` : `${y}m`, 8, sy - 4);
     }
   }
+  ctx.restore();
+}
+
+function drawRacingAreaBox(
+  ctx: CanvasRenderingContext2D,
+  originLat: number,
+  originLon: number,
+  minWX: number,
+  maxWX: number,
+  minWY: number,
+  maxWY: number,
+  toScreenX: (x: number) => number,
+  toScreenY: (y: number) => number,
+  zoom: number
+) {
+  const sw = latLonToMeters(
+    SAN_PEDRO_RACING_AREA.minLat,
+    SAN_PEDRO_RACING_AREA.minLon,
+    originLat,
+    originLon
+  );
+  const ne = latLonToMeters(
+    SAN_PEDRO_RACING_AREA.maxLat,
+    SAN_PEDRO_RACING_AREA.maxLon,
+    originLat,
+    originLon
+  );
+
+  // Skip when viewing distant venues (e.g., Palma)
+  if (Math.abs(sw.x) > 60000 || Math.abs(sw.y) > 60000) return;
+  if (ne.x < minWX || sw.x > maxWX || ne.y < minWY || sw.y > maxWY) return;
+
+  const left = toScreenX(sw.x);
+  const right = toScreenX(ne.x);
+  const top = toScreenY(ne.y);
+  const bottom = toScreenY(sw.y);
+  const rectW = right - left;
+  const rectH = bottom - top;
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(239, 68, 68, 0.03)';
+  ctx.fillRect(left, top, rectW, rectH);
+
+  ctx.setLineDash([10, 7]);
+  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = 'rgba(248, 113, 113, 0.65)';
+  ctx.strokeRect(left, top, rectW, rectH);
+
+  if (zoom >= 0.03) {
+    const labelSx = (left + right) * 0.5;
+    const labelSy = top + 14;
+    if (
+      labelSx >= -120 &&
+      labelSx <= ctx.canvas.width + 120 &&
+      labelSy >= -40 &&
+      labelSy <= ctx.canvas.height + 40
+    ) {
+      drawZoneBadge(ctx, labelSx, labelSy, 'RACING AREA', 'red');
+    }
+  }
+  ctx.restore();
+}
+
+function drawShippingLanes(
+  ctx: CanvasRenderingContext2D,
+  shippingZones: ShippingZoneGeo[],
+  originLat: number,
+  originLon: number,
+  minWX: number,
+  maxWX: number,
+  minWY: number,
+  maxWY: number,
+  toScreenX: (x: number) => number,
+  toScreenY: (y: number) => number,
+  zoom: number
+) {
+  ctx.save();
+
+  for (let i = 0; i < shippingZones.length; i++) {
+    const zone = shippingZones[i];
+    if (zone.points.length < 2) continue;
+
+    const pts: Point2D[] = [];
+    let zMinX = Infinity;
+    let zMaxX = -Infinity;
+    let zMinY = Infinity;
+    let zMaxY = -Infinity;
+    let sumX = 0;
+    let sumY = 0;
+
+    for (let j = 0; j < zone.points.length; j++) {
+      const p = latLonToMeters(
+        zone.points[j].lat,
+        zone.points[j].lon,
+        originLat,
+        originLon
+      );
+      pts.push(p);
+      if (p.x < zMinX) zMinX = p.x;
+      if (p.x > zMaxX) zMaxX = p.x;
+      if (p.y < zMinY) zMinY = p.y;
+      if (p.y > zMaxY) zMaxY = p.y;
+      sumX += p.x;
+      sumY += p.y;
+    }
+
+    if (zMaxX < minWX || zMinX > maxWX || zMaxY < minWY || zMinY > maxWY) {
+      continue;
+    }
+
+    const isVerifiedChannelCorridor =
+      zone.kind === 'polygon' &&
+      pts.length >= 3 &&
+      (zone.id === 'la-inner-shipping-channel' ||
+        zone.id === 'la-pier400-east-channel' ||
+        zone.id === 'la-outer-shipping-channel');
+
+    if (isVerifiedChannelCorridor) {
+      const tracePolygon = () => {
+        ctx.beginPath();
+        ctx.moveTo(toScreenX(pts[0].x), toScreenY(pts[0].y));
+        for (let j = 1; j < pts.length; j++) {
+          ctx.lineTo(toScreenX(pts[j].x), toScreenY(pts[j].y));
+        }
+        ctx.closePath();
+      };
+
+      tracePolygon();
+      ctx.fillStyle = 'rgba(99, 102, 241, 0.11)';
+      ctx.fill();
+
+      // Diagonal hatched blue-purple fill clipped strictly to verified closed Shipping Channel corridor polygons
+      const minSX = Math.max(-20, toScreenX(zMinX));
+      const maxSX = Math.min(ctx.canvas.width + 20, toScreenX(zMaxX));
+      const minSY = Math.max(-20, toScreenY(zMaxY));
+      const maxSY = Math.min(ctx.canvas.height + 20, toScreenY(zMinY));
+      if (maxSX > minSX && maxSY > minSY) {
+        ctx.save();
+        ctx.clip();
+        ctx.setLineDash([]);
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = 'rgba(139, 92, 246, 0.25)';
+        const step = 14;
+        const spanH = maxSY - minSY;
+        ctx.beginPath();
+        for (let hx = minSX - spanH; hx <= maxSX + spanH; hx += step) {
+          ctx.moveTo(hx, maxSY);
+          ctx.lineTo(hx + spanH, minSY);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Re-trace the polygon perimeter before stroking the dashed border
+      tracePolygon();
+      ctx.setLineDash([9, 6]);
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = 'rgba(129, 140, 248, 0.78)';
+      ctx.stroke();
+
+      if (zoom >= 0.035 && zone.id !== 'la-pier400-east-channel') {
+        const cx = sumX / pts.length;
+        const cy = sumY / pts.length;
+        const sx = toScreenX(cx);
+        const sy = toScreenY(cy);
+        if (
+          sx >= -120 &&
+          sx <= ctx.canvas.width + 120 &&
+          sy >= -40 &&
+          sy <= ctx.canvas.height + 40
+        ) {
+          drawZoneBadge(ctx, sx, sy, 'SHIPPING CHANNEL', 'indigo');
+        }
+      }
+    } else {
+      // Open Overpass seamark:type polylines (and non-corridor seamark outlines):
+      // stroke as dashed lines ONLY — never closePath(), fill(), or clip().
+      ctx.beginPath();
+      ctx.moveTo(toScreenX(pts[0].x), toScreenY(pts[0].y));
+      for (let j = 1; j < pts.length; j++) {
+        ctx.lineTo(toScreenX(pts[j].x), toScreenY(pts[j].y));
+      }
+
+      ctx.setLineDash([8, 6]);
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = 'rgba(129, 140, 248, 0.72)';
+      ctx.stroke();
+
+      if (zoom >= 0.05) {
+        const mid = pts[Math.floor(pts.length / 2)];
+        const sx = toScreenX(mid.x);
+        const sy = toScreenY(mid.y);
+        if (
+          sx >= -120 &&
+          sx <= ctx.canvas.width + 120 &&
+          sy >= -40 &&
+          sy <= ctx.canvas.height + 40
+        ) {
+          drawZoneBadge(ctx, sx, sy, 'SHIPPING CHANNEL', 'indigo');
+        }
+      }
+    }
+  }
+
+  ctx.restore();
+}
+
+function drawZoneBadge(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  text: string,
+  tone: 'indigo' | 'amber' | 'red'
+) {
+  ctx.save();
+  ctx.setLineDash([]);
+  ctx.font = '700 10px "JetBrains Mono", monospace';
+  const textW = ctx.measureText(text).width;
+  const padX = 7;
+  const boxW = textW + padX * 2;
+  const boxH = 18;
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
+  ctx.strokeStyle =
+    tone === 'red'
+      ? 'rgba(248, 113, 113, 0.65)'
+      : tone === 'amber'
+      ? 'rgba(245, 158, 11, 0.55)'
+      : 'rgba(129, 140, 248, 0.65)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect(sx - boxW / 2, sy - boxH / 2, boxW, boxH, 4);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle =
+    tone === 'red'
+      ? 'rgba(254, 202, 202, 0.95)'
+      : tone === 'amber'
+      ? 'rgba(253, 230, 138, 0.92)'
+      : 'rgba(199, 210, 254, 0.95)';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, sx, sy + 0.5);
   ctx.restore();
 }
 
