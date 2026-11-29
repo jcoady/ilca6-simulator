@@ -4,8 +4,8 @@ import { CourseConfig, Point2D } from '../types/regatta';
 
 export const SHORE_BUFFER_METERS = 1000;
 const OVERPASS_URL = 'https://overpass-api.de/api/interpreter';
-const OVERPASS_RADIUS_M = 10000;
-const OVERPASS_TIMEOUT_MS = 9000;
+const OVERPASS_RADIUS_M = 12000;
+const OVERPASS_TIMEOUT_MS = 10500;
 const CACHE_REUSE_RADIUS_M = 2000;
 
 export interface GeoPoint {
@@ -96,10 +96,11 @@ export async function fetchShorelinePolylines(
     const timer = setTimeout(() => controller.abort(), OVERPASS_TIMEOUT_MS);
 
     try {
-      const query = `[out:json][timeout:10];
+      const query = `[out:json][timeout:12];
 (
-  way["natural"="coastline"](around:${OVERPASS_RADIUS_M},${originLat.toFixed(5)},${originLon.toFixed(5)});
-  way["man_made"~"^(pier|breakwater|groyne|quay)$"](around:${OVERPASS_RADIUS_M},${originLat.toFixed(5)},${originLon.toFixed(5)});
+  nwr["natural"~"^(coastline|land|rock|reef|shoal|beach|cliff)$"](around:${OVERPASS_RADIUS_M},${originLat.toFixed(5)},${originLon.toFixed(5)});
+  nwr["man_made"~"^(breakwater|pier|groyne|jetty|mole|quay|embankment|dyke)$"](around:${OVERPASS_RADIUS_M},${originLat.toFixed(5)},${originLon.toFixed(5)});
+  nwr["seamark:type"~"^(breakwater|groin|rock|obstruction|wreck)$"](around:${OVERPASS_RADIUS_M},${originLat.toFixed(5)},${originLon.toFixed(5)});
 );
 out geom;`;
 
@@ -119,22 +120,62 @@ out geom;`;
       const json = (await res.json()) as {
         elements?: {
           type?: string;
-          tags?: { natural?: string; man_made?: string };
+          lat?: number;
+          lon?: number;
+          tags?: { natural?: string; man_made?: string; 'seamark:type'?: string };
           geometry?: { lat: number; lon: number }[];
+          members?: {
+            type?: string;
+            lat?: number;
+            lon?: number;
+            geometry?: { lat: number; lon: number }[];
+          }[];
         }[];
       };
 
       const polylines: ShorePolyline[] = [];
       for (const el of json.elements ?? []) {
+        const isCoast = el.tags?.natural === 'coastline';
         if (
+          el.type === 'node' &&
+          typeof el.lat === 'number' &&
+          typeof el.lon === 'number'
+        ) {
+          polylines.push({
+            isCoastline: false,
+            points: [{ lat: el.lat, lon: el.lon }],
+          });
+        } else if (
           el.type === 'way' &&
           Array.isArray(el.geometry) &&
           el.geometry.length >= 2
         ) {
           polylines.push({
-            isCoastline: el.tags?.natural === 'coastline',
+            isCoastline: isCoast,
             points: el.geometry.map((g) => ({ lat: g.lat, lon: g.lon })),
           });
+        } else if (el.type === 'relation' && Array.isArray(el.members)) {
+          for (const m of el.members) {
+            if (
+              m.type === 'way' &&
+              Array.isArray(m.geometry) &&
+              m.geometry.length >= 2
+            ) {
+              polylines.push({
+                isCoastline: isCoast,
+                points: m.geometry.map((g) => ({ lat: g.lat, lon: g.lon })),
+              });
+            } else if (
+              m.type === 'node' &&
+              typeof m.lat === 'number' &&
+              typeof m.lon === 'number'
+            ) {
+              polylines.push({
+                isCoastline: false,
+                points: [{ lat: m.lat, lon: m.lon }],
+              });
+            }
+          }
         }
       }
 
@@ -169,6 +210,27 @@ export function polylinesToLocalSegments(
 ): LocalSegment[] {
   const segments: LocalSegment[] = [];
   for (const poly of polylines) {
+    if (poly.points.length === 1) {
+      const p = latLonToMeters(
+        poly.points[0].lat,
+        poly.points[0].lon,
+        originLat,
+        originLon
+      );
+      segments.push({
+        ax: p.x,
+        ay: p.y,
+        bx: p.x,
+        by: p.y,
+        minX: p.x,
+        maxX: p.x,
+        minY: p.y,
+        maxY: p.y,
+        isCoastline: false,
+      });
+      continue;
+    }
+
     for (let i = 0; i < poly.points.length - 1; i++) {
       const a = latLonToMeters(
         poly.points[i].lat,
@@ -257,7 +319,7 @@ function isPointOnWaterSideCoastline(
     }
   }
 
-  if (bestIdx < 0 || bestDist > 8500) return true;
+  if (bestIdx < 0 || bestDist > 10500) return true;
 
   // If closest point is on a shared vertex, average the unit left normals of incident coastline segments
   if (bestT <= 0.001 || bestT >= 0.999) {
@@ -302,11 +364,11 @@ function evaluateCandidateClearance(
   let minDist = Infinity;
   let onWater = true;
 
-  for (let i = 0; i < basePoints.length; i++) {
-    const px = basePoints[i].x + dx;
-    const py = basePoints[i].y + dy;
+  if (segments.length > 0) {
+    for (let i = 0; i < basePoints.length; i++) {
+      const px = basePoints[i].x + dx;
+      const py = basePoints[i].y + dy;
 
-    if (segments.length > 0) {
       let ptMin = Infinity;
       for (let j = 0; j < segments.length; j++) {
         const seg = segments[j];
@@ -331,17 +393,33 @@ function evaluateCandidateClearance(
         onWater = false;
       }
     }
+  }
 
-    if (checkMapWater) {
+  // Backup / fallback check against MapLibre's rendered water vs land/pier/breakwater features
+  // Runs when Overpass has no geometry OR when Overpass clearance passed (> 1000m) to verify no unmapped obstructions
+  if (
+    checkMapWater &&
+    (segments.length === 0 || (onWater && minDist > SHORE_BUFFER_METERS + 0.5))
+  ) {
+    for (let i = 0; i < basePoints.length; i++) {
+      const px = basePoints[i].x + dx;
+      const py = basePoints[i].y + dy;
       const { lat, lon } = metersToLatLon(px, py, originLat, originLon);
-      // If Overpass segments are unavailable, probe a 1,000m radius ring in MapLibre
-      const ringRadius = segments.length === 0 ? SHORE_BUFFER_METERS : 0;
-      const mapOk = checkMapWater(lat, lon, ringRadius);
-      if (mapOk === false) {
+      const centerOk = checkMapWater(lat, lon, 0);
+      if (centerOk === false) {
         onWater = false;
         if (segments.length === 0) {
           minDist = Math.min(minDist, 0);
         }
+        break;
+      }
+      const ringOk = checkMapWater(lat, lon, SHORE_BUFFER_METERS);
+      if (ringOk === false) {
+        onWater = false;
+        if (segments.length === 0) {
+          minDist = Math.min(minDist, 0);
+        }
+        break;
       }
     }
   }
@@ -426,7 +504,7 @@ export function solveCourseWithShoreClearance(params: {
 
     const zeroClear =
       zeroEval.onWater &&
-      (segments.length === 0 || zeroEval.minDist >= SHORE_BUFFER_METERS);
+      (segments.length === 0 || zeroEval.minDist > SHORE_BUFFER_METERS + 0.5);
 
     if (zeroClear) {
       const reportedDist =
@@ -465,8 +543,9 @@ export function solveCourseWithShoreClearance(params: {
       };
     }
 
-    // 2. Expanding spiral search out to 6,000m in 200m steps across 16 angles
-    for (let r = 200; r <= 6000; r += 200) {
+    // 2. Expanding spiral search out to 8,000m in 200m steps across 16 angles
+    // Picks the seaward / open-water direction with maximum clearance at the smallest valid radius
+    for (let r = 200; r <= 8000; r += 200) {
       let bestAtRadius: {
         dx: number;
         dy: number;
@@ -506,7 +585,7 @@ export function solveCourseWithShoreClearance(params: {
 
         const passes =
           evalRes.onWater &&
-          (segments.length === 0 || evalRes.minDist >= SHORE_BUFFER_METERS);
+          (segments.length === 0 || evalRes.minDist > SHORE_BUFFER_METERS + 0.5);
         if (passes) {
           if (!bestAtRadius || evalRes.minDist > bestAtRadius.minDist) {
             bestAtRadius = { dx, dy, minDist: evalRes.minDist };

@@ -574,25 +574,25 @@ export default function App() {
         }
         if (
           solved.minShoreDistMeters != null &&
-          solved.minShoreDistMeters < 1000
+          solved.minShoreDistMeters <= 1000
         ) {
           showShoreToast(
             `${parts.join(' & ')} (max clearance ${Math.round(
               solved.minShoreDistMeters
-            )}m < 1,000m)`
+            )}m ≤ 1,000m)`
           );
         } else {
-          showShoreToast(`${parts.join(' & ')} to maintain ≥ 1,000m shore buffer`);
+          showShoreToast(`${parts.join(' & ')} to maintain > 1,000m shore & breakwater clearance`);
         }
       } else if (
         params.showNudgeToast &&
         solved.minShoreDistMeters != null &&
-        solved.minShoreDistMeters < 1000
+        solved.minShoreDistMeters <= 1000
       ) {
         showShoreToast(
           `Tight shoreline: max clearance ${Math.round(
             solved.minShoreDistMeters
-          )}m (< 1,000m buffer)`
+          )}m (≤ 1,000m buffer)`
         );
       }
     },

@@ -370,33 +370,89 @@ export const COURSE: CourseConfig = buildCourse({
 });
 
 /**
- * Returns every mark, start/finish pin, course center, and the 100m pre-start corridor corners
- * that must maintain >= 300m clearance from shore, piers, and breakwaters.
+ * Returns every mark, start/finish pin, sampled points along each leg, and the 100m
+ * pre-start corridor corners that must maintain > 1,000m clearance from shore,
+ * piers, rocks, and breakwaters.
  */
 export function getCourseClearancePoints(course: CourseConfig): Point2D[] {
-  const pts: Point2D[] = [
-    course.pinEnd,
-    course.rcBoat,
-    course.mark1,
-    course.finishA,
-    course.finishB,
-  ];
+  const pts: Point2D[] = [];
+  const addUnique = (p: Point2D) => {
+    for (let i = 0; i < pts.length; i++) {
+      if (Math.hypot(pts[i].x - p.x, pts[i].y - p.y) < 5) {
+        return;
+      }
+    }
+    pts.push(p);
+  };
 
-  if (course.offsetMark) pts.push(course.offsetMark);
-  if (course.mark2) pts.push(course.mark2);
-  if (course.wingMark) pts.push(course.wingMark);
-  if (course.gateLeft) pts.push(course.gateLeft);
-  if (course.gateRight) pts.push(course.gateRight);
+  const sampleLeg = (a: Point2D, b: Point2D) => {
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    const segments = Math.max(2, Math.ceil(len / 250));
+    for (let s = 0; s <= segments; s++) {
+      const t = s / segments;
+      addUnique({
+        x: a.x + (b.x - a.x) * t,
+        y: a.y + (b.y - a.y) * t,
+      });
+    }
+  };
+
+  addUnique(course.pinEnd);
+  addUnique(course.rcBoat);
+  addUnique(course.mark1);
+  addUnique(course.finishA);
+  addUnique(course.finishB);
+
+  if (course.offsetMark) addUnique(course.offsetMark);
+  if (course.mark2) addUnique(course.mark2);
+  if (course.wingMark) addUnique(course.wingMark);
+  if (course.gateLeft) addUnique(course.gateLeft);
+  if (course.gateRight) addUnique(course.gateRight);
 
   const startCenter: Point2D = {
     x: (course.pinEnd.x + course.rcBoat.x) * 0.5,
     y: (course.pinEnd.y + course.rcBoat.y) * 0.5,
   };
-  pts.push(startCenter);
-  pts.push({
-    x: (startCenter.x + course.mark1.x) * 0.5,
-    y: (startCenter.y + course.mark1.y) * 0.5,
-  });
+  const finishCenter: Point2D = {
+    x: (course.finishA.x + course.finishB.x) * 0.5,
+    y: (course.finishA.y + course.finishB.y) * 0.5,
+  };
+
+  // Sample start line and Beat 1 (start center -> Mark 1)
+  sampleLeg(course.pinEnd, course.rcBoat);
+  sampleLeg(startCenter, course.mark1);
+
+  // Sample intermediate & finish legs depending on course geometry
+  const topDownOrigin = course.offsetMark ?? course.mark1;
+  if (course.offsetMark) {
+    sampleLeg(course.mark1, course.offsetMark);
+  }
+  if (course.mark2) {
+    sampleLeg(course.mark1, course.mark2);
+    if (course.gateLeft) sampleLeg(course.mark2, course.gateLeft);
+    if (course.gateRight) sampleLeg(course.mark2, course.gateRight);
+  }
+  if (course.wingMark) {
+    sampleLeg(course.mark1, course.wingMark);
+    if (course.gateLeft) sampleLeg(course.wingMark, course.gateLeft);
+    if (course.gateRight) sampleLeg(course.wingMark, course.gateRight);
+  }
+  if (course.gateLeft) {
+    sampleLeg(topDownOrigin, course.gateLeft);
+  }
+  if (course.gateRight) {
+    sampleLeg(topDownOrigin, course.gateRight);
+  }
+
+  sampleLeg(course.finishA, course.finishB);
+  if (course.finishDir === 'UPWIND' && course.gateLeft && course.gateRight) {
+    sampleLeg(course.gateLeft, finishCenter);
+    sampleLeg(course.gateRight, finishCenter);
+  } else if (course.finishDir === 'DOWNWIND') {
+    sampleLeg(topDownOrigin, finishCenter);
+  } else if (course.gateLeft && course.gateRight) {
+    sampleLeg(course.gateRight, finishCenter);
+  }
 
   // 100m pre-start staging corridor corners (matching RegattaCanvas 10 deg flare)
   const dx = course.rcBoat.x - course.pinEnd.x;
@@ -409,13 +465,19 @@ export function getCourseClearancePoints(course: CourseConfig): Point2D[] {
     const ny = -dx / lineLen;
     const flareTan = Math.tan(degToRad(10));
     const dist = 100;
-    pts.push({
+    const cornerPin: Point2D = {
       x: course.pinEnd.x + nx * dist - lx * (dist * flareTan),
       y: course.pinEnd.y + ny * dist - ly * (dist * flareTan),
-    });
-    pts.push({
+    };
+    const cornerRc: Point2D = {
       x: course.rcBoat.x + nx * dist + lx * (dist * flareTan),
       y: course.rcBoat.y + ny * dist + ly * (dist * flareTan),
+    };
+    addUnique(cornerPin);
+    addUnique(cornerRc);
+    addUnique({
+      x: (cornerPin.x + cornerRc.x) * 0.5,
+      y: (cornerPin.y + cornerRc.y) * 0.5,
     });
   }
 

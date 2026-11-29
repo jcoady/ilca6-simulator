@@ -326,8 +326,15 @@ export const RegattaMapLayer = forwardRef<RegattaMapHandle, RegattaMapLayerProps
                 const srcLayer = ((f as { sourceLayer?: string }).sourceLayer ?? '').toLowerCase();
                 if (
                   layerId.includes('pier') ||
+                  layerId.includes('breakwater') ||
+                  layerId.includes('jetty') ||
+                  layerId.includes('groyne') ||
+                  layerId.includes('mole') ||
+                  layerId.includes('rock') ||
+                  layerId.includes('reef') ||
                   layerId.includes('building') ||
                   layerId.includes('land') ||
+                  layerId.includes('earth') ||
                   layerId.includes('park') ||
                   layerId.includes('aeroway') ||
                   layerId.includes('road') ||
