@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Crosshair } from 'lucide-react';
+import { LeaderboardDrawer } from './components/LeaderboardDrawer';
 import { PlaybackBar } from './components/PlaybackBar';
 import { RegattaCanvas } from './components/RegattaCanvas';
+import { SelectedBoatCard } from './components/SelectedBoatCard';
 import { TopLeftToggles } from './components/TopLeftToggles';
 import { VakarosHud } from './components/VakarosHud';
 import {
@@ -28,6 +31,7 @@ import {
   BoatState,
   HudTelemetry,
   PlayerBoatState,
+  RankedBoatEntry,
   ToggleSettings,
   TopBoatBadge,
 } from './types/regatta';
@@ -48,7 +52,11 @@ export default function App() {
     windVectors: true,
     dirtyAirCones: true,
     laylinesAndLadder: true,
+    leaderLine: true,
   });
+
+  const [selectedBoatId, setSelectedBoatId] = useState<string | null>(null);
+  const [followedBoatId, setFollowedBoatId] = useState<string | null>('player');
 
   const [player, setPlayer] = useState<PlayerBoatState>(() =>
     createInitialPlayerState(getWindAt(SIM_START_TIME))
@@ -305,6 +313,7 @@ export default function App() {
     setPlayer(fresh);
     setIsPlaying(true);
     setToggles((prev) => ({ ...prev, followMyBoat: true }));
+    setFollowedBoatId('player');
     setCameraResetSignal((n) => n + 1);
   }, []);
 
@@ -329,17 +338,48 @@ export default function App() {
     playerRef.current = dropped;
     setPlayer(dropped);
     setToggles((prev) => ({ ...prev, followMyBoat: true }));
+    setFollowedBoatId('player');
     setCameraResetSignal((n) => n + 1);
   }, [ghostFleet, truncateHistoryAfter]);
 
   const handleToggle = useCallback((key: keyof ToggleSettings) => {
-    setToggles((prev) => ({ ...prev, [key]: !prev[key] }));
+    setToggles((prev) => {
+      const nextVal = !prev[key];
+      if (key === 'followMyBoat') {
+        if (nextVal) {
+          setFollowedBoatId('player');
+          setCameraResetSignal((n) => n + 1);
+        } else {
+          setFollowedBoatId((cur) => (cur === 'player' ? null : cur));
+        }
+      }
+      return { ...prev, [key]: nextVal };
+    });
   }, []);
 
   const handleDisableFollow = useCallback(() => {
     setToggles((prev) =>
       prev.followMyBoat ? { ...prev, followMyBoat: false } : prev
     );
+  }, []);
+
+  const handleStopFollowing = useCallback(() => {
+    setFollowedBoatId((prev) => (prev !== null ? null : prev));
+  }, []);
+
+  const handleSelectBoat = useCallback((boatId: string) => {
+    setSelectedBoatId(boatId);
+    setFollowedBoatId(boatId);
+    setToggles((prev) => ({
+      ...prev,
+      followMyBoat: boatId === 'player',
+    }));
+  }, []);
+
+  const handleRecenterOnMyBoat = useCallback(() => {
+    setToggles((prev) => ({ ...prev, followMyBoat: true }));
+    setFollowedBoatId('player');
+    setCameraResetSignal((n) => n + 1);
   }, []);
 
   // Derive current frame ghost states, trails, rankings, top 3 ghost badges, and HUD telemetry
@@ -349,7 +389,7 @@ export default function App() {
     getGhostTrailAt(track, raceTime, 16)
   );
 
-  // Rank all 25 ghost boats + player
+  // Rank all 25 ghost boats + player live
   const scoredGhosts = ghosts
     .map((g) => ({
       boat: g,
@@ -358,12 +398,24 @@ export default function App() {
     .sort((a, b) => b.score - a.score);
 
   const playerScore = getBoatCourseScore(player, wind, COURSE);
-  let playerRank = 1;
-  for (const item of scoredGhosts) {
-    if (item.score > playerScore) {
-      playerRank += 1;
-    }
-  }
+
+  const rankedBoats: RankedBoatEntry[] = [
+    { boat: player as BoatState, score: playerScore, isPlayer: true },
+    ...scoredGhosts.map((item) => ({
+      boat: item.boat,
+      score: item.score,
+      isPlayer: false,
+    })),
+  ]
+    .sort((a, b) => b.score - a.score)
+    .map((item, idx) => ({
+      rank: idx + 1,
+      boat: item.boat,
+      isPlayer: item.isPlayer,
+    }));
+
+  const playerRank =
+    rankedBoats.find((entry) => entry.isPlayer)?.rank ?? rankedBoats.length;
 
   const topGhostBadges: TopBoatBadge[] = scoredGhosts.slice(0, 3).map((item, idx) => ({
     rank: idx + 1,
@@ -374,9 +426,16 @@ export default function App() {
     y: item.boat.y,
   }));
 
-  // Overall #1 lead boat (for the dynamic 200m perpendicular wind-axis ladder line)
-  const leadBoat: BoatState =
-    playerScore > scoredGhosts[0].score ? player : scoredGhosts[0].boat;
+  // Overall #1 lead boat (ghost or player) for the gold leader line
+  const leadBoat: BoatState = rankedBoats[0].boat;
+
+  const selectedEntry = selectedBoatId
+    ? rankedBoats.find((e) => e.boat.id === selectedBoatId) ?? null
+    : null;
+
+  const showRecenterPill =
+    !toggles.followMyBoat ||
+    (followedBoatId !== null && followedBoatId !== 'player');
 
   const signedTwa = getSignedTwa(wind.twd, player.hdg);
   const dtl = getDistanceToStartLine(player.x, player.y, COURSE);
@@ -414,13 +473,25 @@ export default function App() {
         toggles={toggles}
         topGhostBadges={topGhostBadges}
         leadBoat={leadBoat}
+        followedBoatId={followedBoatId}
+        selectedBoatId={selectedBoatId}
         cameraResetSignal={cameraResetSignal}
         onDisableFollow={handleDisableFollow}
+        onStopFollowing={handleStopFollowing}
+        onSelectBoat={handleSelectBoat}
       />
 
-      {/* Top-Left Toggles & Keyboard Hint */}
-      <div className="pointer-events-none absolute top-4 left-4 z-20">
+      {/* Top-Left Toggles, Keyboard Hint & Collapsible Fleet Leaderboard */}
+      <div className="pointer-events-none absolute top-4 left-4 z-20 flex flex-col items-start gap-2.5">
         <TopLeftToggles toggles={toggles} onToggle={handleToggle} />
+        <LeaderboardDrawer
+          entries={rankedBoats}
+          playerRank={playerRank}
+          selectedBoatId={selectedBoatId}
+          followedBoatId={followedBoatId}
+          compactHeight={selectedEntry !== null}
+          onSelectBoat={handleSelectBoat}
+        />
       </div>
 
       {/* Top-Right Vakaros-Style Tactical HUD */}
@@ -431,6 +502,33 @@ export default function App() {
           onDropBesideLeader={handleDropBesideLeader}
         />
       </div>
+
+      {/* Bottom-Left Selected Boat Inspector Card */}
+      {selectedEntry && (
+        <div className="pointer-events-none absolute bottom-[84px] left-4 z-20">
+          <SelectedBoatCard
+            boat={selectedEntry.boat}
+            rank={selectedEntry.rank}
+            isPlayer={selectedEntry.isPlayer}
+            wind={wind}
+            onClose={() => setSelectedBoatId(null)}
+          />
+        </div>
+      )}
+
+      {/* Bottom-Center Re-center on My Boat Pill */}
+      {showRecenterPill && (
+        <div className="pointer-events-none absolute bottom-[84px] left-1/2 -translate-x-1/2 z-20">
+          <button
+            type="button"
+            onClick={handleRecenterOnMyBoat}
+            className="pointer-events-auto flex items-center gap-2 px-4 py-2 rounded-full bg-sky-500/90 hover:bg-sky-400 text-slate-950 font-semibold text-xs shadow-xl border border-sky-300/60 backdrop-blur-md transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 cursor-pointer whitespace-nowrap"
+          >
+            <Crosshair className="w-3.5 h-3.5" />
+            <span>Re-center on My Boat</span>
+          </button>
+        </div>
+      )}
 
       {/* Bottom Playback Bar */}
       <div className="pointer-events-none absolute bottom-4 inset-x-4 z-20 flex justify-center">

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Crosshair, Wind, AlertTriangle, Compass } from 'lucide-react';
+import { Crosshair, Wind, AlertTriangle, Compass, Crown } from 'lucide-react';
 import { ToggleSettings } from '../types/regatta';
 
 interface TopLeftTogglesProps {
@@ -15,6 +15,7 @@ export const TopLeftToggles: React.FC<TopLeftTogglesProps> = ({
     key: keyof ToggleSettings;
     label: string;
     icon: React.ReactNode;
+    accent?: 'sky' | 'amber';
   }[] = [
     {
       key: 'followMyBoat',
@@ -36,6 +37,12 @@ export const TopLeftToggles: React.FC<TopLeftTogglesProps> = ({
       label: 'Laylines & Ladder',
       icon: <Compass className="w-3.5 h-3.5" />,
     },
+    {
+      key: 'leaderLine',
+      label: 'Leader Line',
+      icon: <Crown className="w-3.5 h-3.5" />,
+      accent: 'amber',
+    },
   ];
 
   return (
@@ -43,6 +50,10 @@ export const TopLeftToggles: React.FC<TopLeftTogglesProps> = ({
       <div className="flex flex-wrap items-center gap-1.5 p-1.5 rounded-lg bg-[#0b1220]/90 backdrop-blur-md border border-slate-700/60 shadow-lg">
         {items.map((item) => {
           const active = toggles[item.key];
+          const activeStyle =
+            item.accent === 'amber'
+              ? 'bg-amber-400/20 text-amber-300 border border-amber-400/55'
+              : 'bg-sky-500/20 text-sky-300 border border-sky-400/50';
           return (
             <button
               key={item.key}
@@ -51,7 +62,7 @@ export const TopLeftToggles: React.FC<TopLeftTogglesProps> = ({
               aria-pressed={active}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 cursor-pointer ${
                 active
-                  ? 'bg-sky-500/20 text-sky-300 border border-sky-400/50'
+                  ? activeStyle
                   : 'bg-slate-900/60 text-slate-400 border border-transparent hover:text-slate-200 hover:bg-slate-800/70'
               }`}
             >

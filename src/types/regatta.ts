@@ -69,6 +69,7 @@ export interface ToggleSettings {
   windVectors: boolean;
   dirtyAirCones: boolean;
   laylinesAndLadder: boolean;
+  leaderLine: boolean;
 }
 
 export interface HudTelemetry {
@@ -96,4 +97,10 @@ export interface TopBoatBadge {
   speed: number;
   x: number;
   y: number;
+}
+
+export interface RankedBoatEntry {
+  rank: number;
+  boat: BoatState;
+  isPlayer: boolean;
 }

@@ -1,5 +1,20 @@
-import React from 'react';
-import { AlertTriangle, CheckCircle2, RotateCcw, Navigation } from 'lucide-react';
+import React, { useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Navigation,
+  RotateCcw,
+} from 'lucide-react';
+import { COURSE } from '../sim/course';
+import {
+  degToRad,
+  dist2D,
+  normalize360,
+  normalizeSigned180,
+  radToDeg,
+} from '../sim/math';
 import { HudTelemetry, RaceLeg } from '../types/regatta';
 
 interface VakarosHudProps {
@@ -38,6 +53,7 @@ export const VakarosHud: React.FC<VakarosHudProps> = ({
   onRetryStart,
   onDropBesideLeader,
 }) => {
+  const [courseOpen, setCourseOpen] = useState<boolean>(true);
   const isPreStart = telemetry.raceTime < 0;
   const shiftSign = telemetry.windShift >= 0.5 ? '+' : telemetry.windShift <= -0.5 ? '-' : '';
   const shiftSide =
@@ -52,6 +68,21 @@ export const VakarosHud: React.FC<VakarosHudProps> = ({
       : `${shiftSign}${Math.abs(Math.round(telemetry.windShift))}° ${shiftSide}`;
 
   const dtlFormatted = `${telemetry.dtl >= 0 ? '+' : ''}${telemetry.dtl.toFixed(1)} m`;
+
+  // Course & Start-Line Bias calculations
+  const lineDx = COURSE.rcBoat.x - COURSE.pinEnd.x;
+  const lineDy = COURSE.rcBoat.y - COURSE.pinEnd.y;
+  const lineLength = Math.hypot(lineDx, lineDy);
+  const perpStartDeg = normalize360(radToDeg(Math.atan2(-lineDy, lineDx)));
+  const startCenterX = (COURSE.pinEnd.x + COURSE.rcBoat.x) * 0.5;
+  const startCenterY = (COURSE.pinEnd.y + COURSE.rcBoat.y) * 0.5;
+  const distToMark1 = dist2D(startCenterX, startCenterY, COURSE.mark1.x, COURSE.mark1.y);
+  const angleDiffDeg = normalizeSigned180(telemetry.twd - perpStartDeg);
+  const biasMeters = lineLength * Math.sin(degToRad(angleDiffDeg));
+  const biasLabel =
+    biasMeters >= 0
+      ? `Boat favored: ${biasMeters.toFixed(1)} m`
+      : `Pin favored: ${Math.abs(biasMeters).toFixed(1)} m`;
 
   return (
     <aside
@@ -190,7 +221,7 @@ export const VakarosHud: React.FC<VakarosHudProps> = ({
       </div>
 
       {/* Wind Direction / Shift Bar */}
-      <div className="px-3.5 py-2.5 border-t border-slate-800/90 bg-slate-900/40 flex items-center justify-between gap-2">
+      <div className="px-3.5 py-2 border-t border-slate-800/90 bg-slate-900/40 flex items-center justify-between gap-2">
         <div>
           <div className="text-[11px] text-slate-400 font-medium">
             Wind / Shift
@@ -217,6 +248,70 @@ export const VakarosHud: React.FC<VakarosHudProps> = ({
             {telemetry.tws.toFixed(1)} kts
           </div>
         </div>
+      </div>
+
+      {/* Collapsible COURSE Info & Start Bias Box */}
+      <div className="border-t border-slate-800/90 bg-[#080e1a]/80">
+        <button
+          type="button"
+          onClick={() => setCourseOpen((o) => !o)}
+          aria-expanded={courseOpen}
+          className="w-full px-3.5 py-2 flex items-center justify-between text-left hover:bg-slate-800/40 transition-colors cursor-pointer"
+        >
+          <span className="font-mono text-[11px] font-bold tracking-wider uppercase text-slate-300">
+            Course
+          </span>
+          <div className="flex items-center gap-2">
+            {!courseOpen && (
+              <span className="font-mono text-[11px] font-semibold text-amber-400">
+                {biasLabel}
+              </span>
+            )}
+            {courseOpen ? (
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+            )}
+          </div>
+        </button>
+
+        {courseOpen && (
+          <div className="px-3.5 pb-2.5 pt-0.5 space-y-1.5 text-xs">
+            <div className="grid grid-cols-2 gap-x-3 gap-y-1">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">⊥ Start</span>
+                <span className="font-mono tabular-nums font-semibold text-slate-200">
+                  {String(Math.round(perpStartDeg)).padStart(3, '0')}°T
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Line</span>
+                <span className="font-mono tabular-nums font-semibold text-slate-200">
+                  {Math.round(lineLength)} m
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Axis</span>
+                <span className="font-mono tabular-nums font-semibold text-sky-300">
+                  {String(Math.round(telemetry.twd)).padStart(3, '0')}°T
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">→ Mark 1</span>
+                <span className="font-mono tabular-nums font-semibold text-slate-200">
+                  {Math.round(distToMark1)} m
+                </span>
+              </div>
+            </div>
+
+            <div className="pt-1 border-t border-slate-800/70 flex items-center justify-between">
+              <span className="text-slate-400 font-medium">Start Bias</span>
+              <span className="font-mono tabular-nums font-bold text-amber-400">
+                {biasLabel}
+              </span>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Tactical Training Actions */}

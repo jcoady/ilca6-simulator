@@ -1,5 +1,5 @@
 import React from 'react';
-import { Play, Pause, RotateCcw, FastForward } from 'lucide-react';
+import { Play, Pause, RotateCcw, FastForward, Flag } from 'lucide-react';
 import { SIM_END_TIME, SIM_START_TIME } from '../sim/fleet';
 import { formatRaceClock } from './VakarosHud';
 
@@ -28,7 +28,7 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
   const gunPct = ((0 - SIM_START_TIME) / (SIM_END_TIME - SIM_START_TIME)) * 100;
 
   return (
-    <div className="pointer-events-auto w-full max-w-[760px] mx-auto rounded-xl bg-[#0a111e]/95 backdrop-blur-md border border-slate-700/70 shadow-2xl px-4 py-2.5 flex flex-wrap sm:flex-nowrap items-center gap-3">
+    <div className="pointer-events-auto w-full max-w-[840px] mx-auto rounded-xl bg-[#0a111e]/95 backdrop-blur-md border border-slate-700/70 shadow-2xl px-4 py-2.5 flex flex-wrap sm:flex-nowrap items-center gap-3">
       {/* Transport Controls */}
       <div className="flex items-center gap-1.5 shrink-0">
         <button
@@ -61,6 +61,16 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
 
         <button
           type="button"
+          onClick={() => onSeekAbsolute(0)}
+          title="Jump to Start Gun (00:00)"
+          className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-mono font-bold text-amber-300 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/45 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 cursor-pointer whitespace-nowrap"
+        >
+          <Flag className="w-3 h-3 text-amber-400 fill-amber-400/70" />
+          <span>GO (0:00)</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => onSeekRelative(10)}
           className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-mono font-semibold text-slate-200 bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700/70 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 cursor-pointer whitespace-nowrap"
         >
@@ -76,12 +86,19 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
         </span>
 
         <div className="relative flex-1 flex items-center">
-          {/* Start Gun Marker (00:00) */}
-          <div
-            className="pointer-events-none absolute top-1/2 -translate-y-1/2 w-0.5 h-3.5 bg-amber-400/75 z-0"
+          {/* Start Gun Yellow Flag Marker (00:00) */}
+          <button
+            type="button"
+            onClick={() => onSeekAbsolute(0)}
+            title="Jump to Start (00:00)"
+            aria-label="Jump to Start 00:00"
+            className="absolute -top-3.5 -translate-x-1/2 z-20 flex flex-col items-center group cursor-pointer focus-visible:outline-none"
             style={{ left: `${gunPct}%` }}
-            title="Start Gun (00:00)"
-          />
+          >
+            <Flag className="w-3 h-3 text-amber-400 fill-amber-400 drop-shadow-[0_0_4px_rgba(250,204,21,0.7)] group-hover:scale-125 transition-transform" />
+            <span className="w-0.5 h-3.5 bg-amber-400/85 group-hover:bg-amber-300" />
+          </button>
+
           <input
             type="range"
             min={SIM_START_TIME}
