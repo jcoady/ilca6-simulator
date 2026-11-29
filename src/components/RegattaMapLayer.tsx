@@ -1,5 +1,6 @@
 import {
   forwardRef,
+  useCallback,
   useEffect,
   useImperativeHandle,
   useRef,
@@ -118,19 +119,59 @@ export const RegattaMapLayer = forwardRef<RegattaMapHandle, RegattaMapLayerProps
       originLon,
     });
 
-    const [mapInitialized, setMapInitialized] = useState<boolean>(false);
+    const [mapReady, setMapReady] = useState<boolean>(false);
     const [offlineFailed, setOfflineFailed] = useState<boolean>(false);
 
-    useEffect(() => {
-      onMapReadyChange?.(visible && mapInitialized && !offlineFailed);
-    }, [visible, mapInitialized, offlineFailed, onMapReadyChange]);
+    const safeJumpTo = useCallback(
+      (camX: number, camY: number, camZoom: number, lat0: number, lon0: number) => {
+        const map = mapRef.current;
+        if (!map || !styleLoadedRef.current) return;
+        const { lat, lon } = metersToLatLon(camX, camY, lat0, lon0);
+        const mapZoom = clamp(canvasZoomToMapLibreZoom(camZoom, lat0), 4, 22);
+        if (
+          !Number.isFinite(lon) ||
+          !Number.isFinite(lat) ||
+          !Number.isFinite(mapZoom)
+        ) {
+          return;
+        }
+        try {
+          map.jumpTo({
+            center: [lon, lat],
+            zoom: mapZoom,
+          });
+        } catch {
+          // Guard so MapLibre errors can never abort a canvas render frame
+        }
+      },
+      []
+    );
 
+    useEffect(() => {
+      onMapReadyChange?.(mapReady && !offlineFailed);
+    }, [mapReady, offlineFailed, onMapReadyChange]);
+
+    // Never unmount MapLibre when toggling; resize and sync when toggled visible
     useEffect(() => {
       const map = mapRef.current;
       if (visible && map) {
-        requestAnimationFrame(() => map.resize());
+        requestAnimationFrame(() => {
+          try {
+            map.resize();
+            const last = lastCameraRef.current;
+            safeJumpTo(
+              last.camX,
+              last.camY,
+              last.camZoom,
+              last.originLat,
+              last.originLon
+            );
+          } catch {
+            // Ignore resize error
+          }
+        });
       }
-    }, [visible]);
+    }, [visible, safeJumpTo]);
 
     useEffect(() => {
       const container = containerRef.current;
@@ -139,7 +180,7 @@ export const RegattaMapLayer = forwardRef<RegattaMapHandle, RegattaMapLayerProps
       fallbackTriedRef.current = false;
       styleLoadedRef.current = false;
       setOfflineFailed(false);
-      setMapInitialized(false);
+      setMapReady(false);
       onMapStatusChange?.('loading');
 
       let map: MapLibreMap;
@@ -163,39 +204,29 @@ export const RegattaMapLayer = forwardRef<RegattaMapHandle, RegattaMapLayerProps
       }
 
       mapRef.current = map;
-      setMapInitialized(true);
 
-      const syncLastCamera = () => {
+      const handleResize = () => {
+        try {
+          map.resize();
+        } catch {
+          // Ignore resize error
+        }
         const last = lastCameraRef.current;
-        const { lat, lon } = metersToLatLon(
+        safeJumpTo(
           last.camX,
           last.camY,
+          last.camZoom,
           last.originLat,
           last.originLon
         );
-        const mapZoom = clamp(
-          canvasZoomToMapLibreZoom(last.camZoom, last.originLat),
-          4,
-          22
-        );
-        try {
-          map.jumpTo({
-            center: [lon, lat],
-            zoom: mapZoom,
-          });
-        } catch {
-          // Ignore jumpTo before style initialization completes
-        }
-      };
-
-      const handleResize = () => {
-        map.resize();
-        syncLastCamera();
       };
 
       requestAnimationFrame(() => {
-        map.resize();
-        syncLastCamera();
+        try {
+          map.resize();
+        } catch {
+          // Ignore initial resize error
+        }
       });
       window.addEventListener('resize', handleResize);
 
@@ -203,8 +234,16 @@ export const RegattaMapLayer = forwardRef<RegattaMapHandle, RegattaMapLayerProps
         styleLoadedRef.current = true;
         tuneRaceSenseStyle(map);
         setOfflineFailed(false);
+        setMapReady(true);
         onMapStatusChange?.('ready');
-        syncLastCamera();
+        const last = lastCameraRef.current;
+        safeJumpTo(
+          last.camX,
+          last.camY,
+          last.camZoom,
+          last.originLat,
+          last.originLon
+        );
       });
 
       map.on('error', (evt) => {
@@ -233,46 +272,42 @@ export const RegattaMapLayer = forwardRef<RegattaMapHandle, RegattaMapLayerProps
 
       return () => {
         window.removeEventListener('resize', handleResize);
+        styleLoadedRef.current = false;
         mapRef.current = null;
-        setMapInitialized(false);
+        setMapReady(false);
         map.remove();
       };
       // Initialize once on mount; camera sync handles all origin/pan/zoom updates via jumpTo
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    useImperativeHandle(ref, () => ({
-      syncCamera(camX, camY, camZoom, lat0, lon0) {
-        lastCameraRef.current = {
-          camX,
-          camY,
-          camZoom,
-          originLat: lat0,
-          originLon: lon0,
-        };
-        const map = mapRef.current;
-        if (!map) return;
-        const { lat, lon } = metersToLatLon(camX, camY, lat0, lon0);
-        const mapZoom = clamp(canvasZoomToMapLibreZoom(camZoom, lat0), 4, 22);
-        try {
-          map.jumpTo({
-            center: [lon, lat],
-            zoom: mapZoom,
-          });
-        } catch {
-          // Ignore jumpTo before style initialization completes
-        }
-      },
-    }));
+    useImperativeHandle(
+      ref,
+      () => ({
+        syncCamera(camX, camY, camZoom, lat0, lon0) {
+          lastCameraRef.current = {
+            camX,
+            camY,
+            camZoom,
+            originLat: lat0,
+            originLon: lon0,
+          };
+          safeJumpTo(camX, camY, camZoom, lat0, lon0);
+        },
+      }),
+      [safeJumpTo]
+    );
 
     return (
       <div
-        ref={containerRef}
         aria-hidden="true"
         className={`pointer-events-none fixed inset-0 w-full h-full z-0 bg-[#060b14] transition-opacity duration-200 ${
-          visible && !offlineFailed ? 'opacity-100' : 'opacity-0'
+          visible && !offlineFailed ? 'visible opacity-100' : 'invisible opacity-0'
         }`}
-      />
+      >
+        {/* Inner MapLibre container keeps .maplibregl-map (position: relative) isolated inside fixed z-0 wrapper */}
+        <div ref={containerRef} className="w-full h-full" />
+      </div>
     );
   }
 );

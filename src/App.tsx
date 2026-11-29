@@ -74,7 +74,6 @@ export default function App() {
   const [cameraResetSignal, setCameraResetSignal] = useState<number>(0);
   const [isSetupOpen, setIsSetupOpen] = useState<boolean>(false);
   const [placeOnWaterMode, setPlaceOnWaterMode] = useState<boolean>(false);
-  const [mapReady, setMapReady] = useState<boolean>(false);
   const [mapStatus, setMapStatus] = useState<'loading' | 'ready' | 'error'>('loading');
 
   const [toggles, setToggles] = useState<ToggleSettings>({
@@ -592,7 +591,6 @@ export default function App() {
         visible={toggles.mapLayer}
         originLat={venue.originLat}
         originLon={venue.originLon}
-        onMapReadyChange={setMapReady}
         onMapStatusChange={setMapStatus}
       />
 
@@ -613,7 +611,7 @@ export default function App() {
         originLat={venue.originLat}
         originLon={venue.originLon}
         mapSyncRef={mapSyncRef}
-        mapActive={toggles.mapLayer && mapReady}
+        mapActive={toggles.mapLayer && mapStatus !== 'error'}
         placeOnWaterMode={placeOnWaterMode}
         cameraResetSignal={cameraResetSignal}
         onDisableFollow={handleDisableFollow}

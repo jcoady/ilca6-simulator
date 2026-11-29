@@ -87,83 +87,127 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
     ref
   ) => {
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
-    const cameraRef = useRef<CameraState>({ x: 0, y: 120, zoom: 1.45 });
-  const dragRef = useRef<{
-    active: boolean;
-    didDrag: boolean;
-    startX: number;
-    startY: number;
-    camStartX: number;
-    camStartY: number;
-  }>({
-    active: false,
-    didDrag: false,
-    startX: 0,
-    startY: 0,
-    camStartX: 0,
-    camStartY: 0,
-  });
+    const cameraRef = useRef<CameraState>({
+      x: player.x,
+      y: player.y + 40,
+      zoom: 1.45,
+    });
+    const dragRef = useRef<{
+      active: boolean;
+      didDrag: boolean;
+      startX: number;
+      startY: number;
+      camStartX: number;
+      camStartY: number;
+    }>({
+      active: false,
+      didDrag: false,
+      startX: 0,
+      startY: 0,
+      camStartX: 0,
+      camStartY: 0,
+    });
 
-  const boatsRef = useRef<BoatState[]>([player, ...ghosts]);
-  boatsRef.current = [player, ...ghosts];
+    const boatsRef = useRef<BoatState[]>([player, ...ghosts]);
+    boatsRef.current = [player, ...ghosts];
 
-  const followActiveRef = useRef<boolean>(toggles.followMyBoat || followedBoatId !== null);
-  followActiveRef.current = toggles.followMyBoat || followedBoatId !== null;
+    const followActiveRef = useRef<boolean>(toggles.followMyBoat || followedBoatId !== null);
+    followActiveRef.current = toggles.followMyBoat || followedBoatId !== null;
 
-  const geoRef = useRef({ originLat, originLon, placeOnWaterMode });
-  geoRef.current = { originLat, originLon, placeOnWaterMode };
+    const showMapRef = useRef<boolean>(mapActive);
+    showMapRef.current = mapActive;
 
-  const callbacksRef = useRef({
-    onDisableFollow,
-    onStopFollowing,
-    onSelectBoat,
-    onPlaceCourseAtLatLon,
-  });
-  callbacksRef.current = {
-    onDisableFollow,
-    onStopFollowing,
-    onSelectBoat,
-    onPlaceCourseAtLatLon,
-  };
+    const geoRef = useRef({ originLat, originLon, placeOnWaterMode });
+    geoRef.current = { originLat, originLon, placeOnWaterMode };
 
-  // Reset / re-center camera when requested (e.g. Retry Start, Drop Beside #1, Re-center, or Course change)
-  useEffect(() => {
-    if (cameraResetSignal > 0) {
-      const twdRad = degToRad(wind.twd);
-      cameraRef.current = {
-        x: player.x + Math.sin(twdRad) * 40,
-        y: player.y + Math.cos(twdRad) * 40,
-        zoom: Math.max(cameraRef.current.zoom, 1.45),
-      };
-      mapSyncRef.current?.syncCamera(
-        cameraRef.current.x,
-        cameraRef.current.y,
-        cameraRef.current.zoom,
-        originLat,
-        originLon
-      );
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cameraResetSignal]);
+    const callbacksRef = useRef({
+      onDisableFollow,
+      onStopFollowing,
+      onSelectBoat,
+      onPlaceCourseAtLatLon,
+    });
+    callbacksRef.current = {
+      onDisableFollow,
+      onStopFollowing,
+      onSelectBoat,
+      onPlaceCourseAtLatLon,
+    };
 
-  // Smoothly follow player boat or selected ghost boat when active
-  useEffect(() => {
-    if (dragRef.current.active) return;
-    let targetBoat: BoatState | undefined;
-    if (toggles.followMyBoat) {
-      targetBoat = player;
-    } else if (followedBoatId) {
-      targetBoat =
-        followedBoatId === player.id
-          ? player
-          : ghosts.find((g) => g.id === followedBoatId);
-    }
+    const renderStateRef = useRef({
+      raceTime,
+      course,
+      player,
+      ghosts,
+      ghostTrails,
+      wind,
+      toggles,
+      topGhostBadges,
+      leadBoat,
+      followedBoatId,
+      selectedBoatId,
+      originLat,
+      originLon,
+      mapActive,
+    });
+    renderStateRef.current = {
+      raceTime,
+      course,
+      player,
+      ghosts,
+      ghostTrails,
+      wind,
+      toggles,
+      topGhostBadges,
+      leadBoat,
+      followedBoatId,
+      selectedBoatId,
+      originLat,
+      originLon,
+      mapActive,
+    };
 
-    if (targetBoat) {
-      cameraRef.current.x += (targetBoat.x - cameraRef.current.x) * 0.16;
-      cameraRef.current.y += (targetBoat.y - cameraRef.current.y) * 0.16;
-    }
-  }, [player, ghosts, toggles.followMyBoat, followedBoatId, raceTime]);
+    // Reset / re-center camera when requested (e.g. Retry Start, Drop Beside #1, Re-center, or Course change)
+    useEffect(() => {
+      if (cameraResetSignal > 0) {
+        const twdRad = degToRad(wind.twd);
+        cameraRef.current = {
+          x: player.x + Math.sin(twdRad) * 40,
+          y: player.y + Math.cos(twdRad) * 40,
+          zoom: Math.max(cameraRef.current.zoom, 1.45),
+        };
+        try {
+          mapSyncRef.current?.syncCamera(
+            cameraRef.current.x,
+            cameraRef.current.y,
+            cameraRef.current.zoom,
+            originLat,
+            originLon
+          );
+        } catch {
+          // Guard MapLibre call
+        }
+      }
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [cameraResetSignal]);
+
+    // Smoothly follow player boat or selected ghost boat when active
+    useEffect(() => {
+      if (dragRef.current.active) return;
+      let targetBoat: BoatState | undefined;
+      if (toggles.followMyBoat) {
+        targetBoat = player;
+      } else if (followedBoatId) {
+        targetBoat =
+          followedBoatId === player.id
+            ? player
+            : ghosts.find((g) => g.id === followedBoatId);
+      }
+
+      if (targetBoat) {
+        cameraRef.current.x += (targetBoat.x - cameraRef.current.x) * 0.16;
+        cameraRef.current.y += (targetBoat.y - cameraRef.current.y) * 0.16;
+      }
+    }, [player, ghosts, toggles.followMyBoat, followedBoatId, raceTime]);
 
   // Mouse wheel zoom, drag pan, click-to-select-boat & place-on-water handlers
   useEffect(() => {
@@ -301,32 +345,40 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const s = renderStateRef.current;
     const dpr = window.devicePixelRatio || 1;
     const rect = canvas.getBoundingClientRect();
-    const width = Math.max(1, Math.floor(rect.width));
-    const height = Math.max(1, Math.floor(rect.height));
+    const width = Math.max(1, Math.floor(rect.width || window.innerWidth));
+    const height = Math.max(1, Math.floor(rect.height || window.innerHeight));
 
-    if (canvas.width !== Math.floor(width * dpr) || canvas.height !== Math.floor(height * dpr)) {
-      canvas.width = Math.floor(width * dpr);
-      canvas.height = Math.floor(height * dpr);
+    const targetW = Math.floor(width * dpr);
+    const targetH = Math.floor(height * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
     }
 
     const cam = cameraRef.current;
 
-    // Sync MapLibre background geography pixel-for-pixel every frame
-    if (toggles.mapLayer) {
-      mapSyncRef.current?.syncCamera(cam.x, cam.y, cam.zoom, originLat, originLon);
+    // Sync MapLibre background geography pixel-for-pixel without letting map errors abort canvas drawing
+    if (s.toggles.mapLayer) {
+      try {
+        mapSyncRef.current?.syncCamera(cam.x, cam.y, cam.zoom, s.originLat, s.originLon);
+      } catch {
+        // Guard so MapLibre errors never block canvas drawing
+      }
     }
 
     ctx.save();
-    ctx.scale(dpr, dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     const toScreenX = (wx: number) => width / 2 + (wx - cam.x) * cam.zoom;
     const toScreenY = (wy: number) => height / 2 - (wy - cam.y) * cam.zoom;
 
-    // 1. Transparent when MapLibre dark geography is active, else deep navy-black ocean (#060b14)
+    // 1. Transparent when Map Layer is ON & active, else deep navy-black ocean (#060b14)
+    const useTransparentBg = showMapRef.current;
     ctx.clearRect(0, 0, width, height);
-    if (!mapActive) {
+    if (!useTransparentBg) {
       ctx.fillStyle = '#060b14';
       ctx.fillRect(0, 0, width, height);
 
@@ -350,22 +402,22 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
     const minWY = cam.y - height / (2 * cam.zoom);
     const maxWY = cam.y + height / (2 * cam.zoom);
 
-    // 2. 100m Grid
-    draw100mGrid(ctx, minWX, maxWX, minWY, maxWY, toScreenX, toScreenY, cam.zoom, mapActive);
+    // 2. Grid
+    draw100mGrid(ctx, minWX, maxWX, minWY, maxWY, toScreenX, toScreenY, cam.zoom, useTransparentBg);
 
     // 3. Wind Vectors (if toggled ON)
-    if (toggles.windVectors) {
-      drawWindVectors(ctx, minWX, maxWX, minWY, maxWY, toScreenX, toScreenY, wind, raceTime);
+    if (s.toggles.windVectors) {
+      drawWindVectors(ctx, minWX, maxWX, minWY, maxWY, toScreenX, toScreenY, s.wind, s.raceTime);
     }
 
     // 4. Laylines & 200m / 400m / 600m Wind-Axis Ladder (if toggled ON)
-    if (toggles.laylinesAndLadder) {
+    if (s.toggles.laylinesAndLadder) {
       drawLaylinesAndLadder(
         ctx,
-        course,
-        wind,
-        leadBoat,
-        player,
+        s.course,
+        s.wind,
+        s.leadBoat,
+        s.player,
         cam,
         toScreenX,
         toScreenY,
@@ -374,38 +426,38 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
     }
 
     // 4b. Gold Leader Line (#facc15) through #1 overall boat (independent toggle)
-    if (toggles.leaderLine) {
-      drawGoldLeaderLine(ctx, wind, leadBoat, toScreenX, toScreenY);
+    if (s.toggles.leaderLine) {
+      drawGoldLeaderLine(ctx, s.wind, s.leadBoat, toScreenX, toScreenY);
     }
 
     // 5. Red-to-White Start Line, Pre-Start 50m/100m Staging Lines & Finish Line
-    drawStartAndFinishLines(ctx, course, raceTime, toScreenX, toScreenY, cam.zoom);
+    drawStartAndFinishLines(ctx, s.course, s.raceTime, toScreenX, toScreenY, cam.zoom);
 
     // 6. Yellow Drift Circles around Marks / Pin / RC Boat + Course Marks
-    drawCourseMarksAndDriftCircles(ctx, course, wind, toScreenX, toScreenY, cam.zoom);
+    drawCourseMarksAndDriftCircles(ctx, s.course, s.wind, toScreenX, toScreenY, cam.zoom);
 
     // 7. Dirty Air Cones (if toggled ON)
-    const ghostCones: DirtyAirCone[] = ghosts.map((g) => computeDirtyAirCone(g, wind));
-    if (toggles.dirtyAirCones) {
-      drawDirtyAirCones(ctx, ghostCones, player, toScreenX, toScreenY, cam.zoom);
+    const ghostCones: DirtyAirCone[] = s.ghosts.map((g) => computeDirtyAirCone(g, s.wind));
+    if (s.toggles.dirtyAirCones) {
+      drawDirtyAirCones(ctx, ghostCones, s.player, toScreenX, toScreenY, cam.zoom);
     }
 
     // 8. Fading Wake Trails (Ghosts + Player)
-    for (let i = 0; i < ghostTrails.length; i++) {
-      drawWakeTrail(ctx, ghostTrails[i], toScreenX, toScreenY, 'rgba(148, 197, 255, 0.34)', 1.5);
+    for (let i = 0; i < s.ghostTrails.length; i++) {
+      drawWakeTrail(ctx, s.ghostTrails[i], toScreenX, toScreenY, 'rgba(148, 197, 255, 0.34)', 1.5);
     }
-    drawWakeTrail(ctx, player.trail, toScreenX, toScreenY, 'rgba(34, 211, 238, 0.65)', 2.2);
+    drawWakeTrail(ctx, s.player.trail, toScreenX, toScreenY, 'rgba(34, 211, 238, 0.65)', 2.2);
 
     // 9. Ghost Boats
-    const topIds = new Set(topGhostBadges.map((b) => b.id));
-    for (let i = 0; i < ghosts.length; i++) {
-      const g = ghosts[i];
+    const topIds = new Set(s.topGhostBadges.map((b) => b.id));
+    for (let i = 0; i < s.ghosts.length; i++) {
+      const g = s.ghosts[i];
       const isTop3 = topIds.has(g.id);
-      const isSelected = selectedBoatId === g.id;
+      const isSelected = s.selectedBoatId === g.id;
       drawIlca6Boat(
         ctx,
         g,
-        wind,
+        s.wind,
         toScreenX,
         toScreenY,
         cam.zoom,
@@ -418,63 +470,74 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
     // 10. Player ILCA 6 Boat
     drawIlca6Boat(
       ctx,
-      player,
-      wind,
+      s.player,
+      s.wind,
       toScreenX,
       toScreenY,
       cam.zoom,
       true,
       false,
-      selectedBoatId === player.id
+      s.selectedBoatId === s.player.id
     );
 
     // 11. Floating Callout Badges over Top 3 Ghost Boats
-    drawTopGhostBadges(ctx, topGhostBadges, toScreenX, toScreenY, cam.zoom);
+    drawTopGhostBadges(ctx, s.topGhostBadges, toScreenX, toScreenY, cam.zoom);
 
     ctx.restore();
-  }, [
-    raceTime,
-    course,
-    player,
-    ghosts,
-    ghostTrails,
-    wind,
-    toggles,
-    topGhostBadges,
-    leadBoat,
-    followedBoatId,
-    selectedBoatId,
-    originLat,
-    originLon,
-    mapActive,
-    mapSyncRef,
-  ]);
+  }, [mapSyncRef]);
 
   const drawFrameRef = useRef(drawFrame);
   drawFrameRef.current = drawFrame;
 
-  // Main Canvas Render Loop + Pixel-for-Pixel MapLibre Camera Sync
+  // Independent rAF render loop + ResizeObserver so frame 1 always sizes & draws boats/marks regardless of MapLibre state
   useEffect(() => {
-    drawFrame();
-  }, [drawFrame]);
+    const canvas = canvasRef.current;
+    drawFrameRef.current();
 
-  useEffect(() => {
+    let ro: ResizeObserver | null = null;
+    if (canvas && typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        drawFrameRef.current();
+      });
+      ro.observe(canvas);
+    }
+
+    let rafId = 0;
+    const renderLoop = () => {
+      drawFrameRef.current();
+      rafId = requestAnimationFrame(renderLoop);
+    };
+    rafId = requestAnimationFrame(renderLoop);
+
     const onResize = () => drawFrameRef.current();
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', onResize);
+      ro?.disconnect();
+    };
   }, []);
 
   useImperativeHandle(ref, () => ({
     zoomIn() {
       const cam = cameraRef.current;
       cam.zoom = clamp(cam.zoom * 1.4, 0.03, 8.0);
-      mapSyncRef.current?.syncCamera(cam.x, cam.y, cam.zoom, originLat, originLon);
+      try {
+        mapSyncRef.current?.syncCamera(cam.x, cam.y, cam.zoom, originLat, originLon);
+      } catch {
+        // Guard MapLibre call
+      }
       drawFrameRef.current();
     },
     zoomOut() {
       const cam = cameraRef.current;
       cam.zoom = clamp(cam.zoom / 1.4, 0.03, 8.0);
-      mapSyncRef.current?.syncCamera(cam.x, cam.y, cam.zoom, originLat, originLon);
+      try {
+        mapSyncRef.current?.syncCamera(cam.x, cam.y, cam.zoom, originLat, originLon);
+      } catch {
+        // Guard MapLibre call
+      }
       drawFrameRef.current();
     },
     fitCoast() {
@@ -484,7 +547,11 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
       cam.y = course.mark1.y * 0.4;
       callbacksRef.current.onDisableFollow();
       callbacksRef.current.onStopFollowing();
-      mapSyncRef.current?.syncCamera(cam.x, cam.y, cam.zoom, originLat, originLon);
+      try {
+        mapSyncRef.current?.syncCamera(cam.x, cam.y, cam.zoom, originLat, originLon);
+      } catch {
+        // Guard MapLibre call
+      }
       drawFrameRef.current();
     },
   }));
@@ -492,7 +559,7 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
   return (
     <canvas
       ref={canvasRef}
-      className={`relative z-[1] block w-full h-full bg-transparent ${
+      className={`fixed inset-0 w-full h-full z-10 block bg-transparent ${
         placeOnWaterMode ? 'cursor-crosshair' : 'cursor-grab'
       }`}
       aria-label="2D Sailing Regatta Racecourse Canvas"
