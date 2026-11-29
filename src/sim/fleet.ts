@@ -42,7 +42,7 @@ import {
 } from './polar';
 import {
   DEFAULT_WEATHER_CONFIG,
-  getCurrentVectorMps,
+  getCurrentAt,
   getWindAt,
 } from './wind';
 
@@ -104,12 +104,52 @@ interface GhostAgentInternal {
   x: number;
   y: number;
   hdg: number;
+  cog: number;
   speed: number; // SOG
   waterSpeed: number;
   leg: RaceLeg;
   finishedAt: number | null;
   turnRate: number;
   inDirtyAir: boolean;
+}
+
+/**
+ * Compensates desired ground track heading for cross-current drift (crab angle)
+ * so boats do not get swept below mark roundings or gates in tidal current.
+ */
+function compensateHeadingForCurrent(
+  desiredTrackHdg: number,
+  waterMps: number,
+  curVec: Point2D,
+  maxCrabDeg: number = 22
+): number {
+  const curMag = Math.hypot(curVec.x, curVec.y);
+  if (curMag < 0.015 || waterMps < 0.4) return desiredTrackHdg;
+
+  const trackRad = degToRad(desiredTrackHdg);
+  const nx = Math.cos(trackRad);
+  const ny = -Math.sin(trackRad);
+  const crossCur = curVec.x * nx + curVec.y * ny;
+  const maxSin = Math.sin(degToRad(maxCrabDeg));
+  const sinCrab = clamp(-crossCur / waterMps, -maxSin, maxSin);
+  const crabDeg = radToDeg(Math.asin(sinCrab));
+  return normalize360(desiredTrackHdg + crabDeg);
+}
+
+/**
+ * Ensures an upwind heading compensated for current never pinches inside optimal TWA - 1 deg.
+ */
+function clampUpwindWithCrab(
+  compensatedHdg: number,
+  wind: WindState,
+  tackSign: -1 | 1
+): number {
+  const minTwa = Math.max(36, getOptimalUpwindTwa(wind.tws) - 1.5);
+  const stwa = getSignedTwa(wind.twd, compensatedHdg);
+  if (Math.abs(stwa) < minTwa) {
+    return normalize360(wind.twd - tackSign * minTwa);
+  }
+  return compensatedHdg;
 }
 
 function chooseUpwindHeading(
@@ -220,7 +260,8 @@ function chooseDownwindHeading(
 
 export function generateGhostFleet(
   course: CourseConfig = COURSE,
-  weather: WeatherConfig = DEFAULT_WEATHER_CONFIG
+  weather: WeatherConfig = DEFAULT_WEATHER_CONFIG,
+  currentPhysicsEnabled: boolean = true
 ): GhostBoatTrack[] {
   const rand = seededRandom(20261127);
   const targetSec = (course.targetDurationMinutes ?? 48) * 60;
@@ -232,7 +273,6 @@ export function generateGhostFleet(
   const ghostCount = course.format === 'LA28_SPRINT' ? 9 : 25;
   const activeSailNumbers = SAIL_NUMBERS.slice(0, ghostCount);
   const halfLine = course.lineLength * 0.5;
-  const curVec = getCurrentVectorMps(weather);
 
   const agents: GhostAgentInternal[] = activeSailNumbers.map((sailNumber, idx) => {
     const divisor = Math.max(1, ghostCount - 1);
@@ -273,6 +313,7 @@ export function generateGhostFleet(
       x: initWorld.x,
       y: initWorld.y,
       hdg: initHdg,
+      cog: initHdg,
       speed: initSpd,
       waterSpeed: initSpd,
       leg: 0,
@@ -295,6 +336,10 @@ export function generateGhostFleet(
   for (let step = 0; step < maxSteps; step++) {
     const t = SIM_START_TIME + step * SIM_DT;
     const wind = getWindAt(t, weather);
+    const curState = currentPhysicsEnabled ? getCurrentAt(t, weather) : null;
+    const curVec: Point2D = curState
+      ? { x: curState.cx, y: curState.cy }
+      : { x: 0, y: 0 };
 
     let finishedCount = 0;
     const cones: DirtyAirCone[] = [];
@@ -313,6 +358,7 @@ export function generateGhostFleet(
               x: a.x,
               y: a.y,
               hdg: a.hdg,
+              cog: a.cog,
               speed: a.speed,
               waterSpeed: a.waterSpeed,
               leg: a.leg,
@@ -345,6 +391,7 @@ export function generateGhostFleet(
         x: a.x,
         y: a.y,
         hdg: a.hdg,
+        cog: a.cog,
         speed: a.speed,
         waterSpeed: a.waterSpeed,
         leg: a.leg,
@@ -375,6 +422,7 @@ export function generateGhostFleet(
         const distToStart = dist2D(a.x, a.y, approachWorld.x, approachWorld.y);
         const estApproachTime = distToStart / (4.3 * KTS_TO_MPS);
         const proj = getStartLineProjection(a.x, a.y, course);
+        const waterMpsApprox = Math.max(1.5, a.waterSpeed * KTS_TO_MPS);
 
         if (timeToGo > estApproachTime + 6) {
           if (proj.dtl < 18) {
@@ -382,7 +430,12 @@ export function generateGhostFleet(
             throttle = 0.55;
           } else if (proj.dtl > 66) {
             const pTarget = courseToWorld(a.startLocalX, -32, course.axisDeg);
-            const rawBrg = bearingDeg(a.x, a.y, pTarget.x, pTarget.y);
+            const rawBrg = compensateHeadingForCurrent(
+              bearingDeg(a.x, a.y, pTarget.x, pTarget.y),
+              waterMpsApprox,
+              curVec,
+              18
+            );
             const stwa = getSignedTwa(wind.twd, rawBrg);
             desiredHdg =
               Math.abs(stwa) < optUp
@@ -391,11 +444,21 @@ export function generateGhostFleet(
             throttle = 0.78;
           } else {
             const loiterTarget = courseToWorld(a.startLocalX + 16, -28, course.axisDeg);
-            desiredHdg = bearingDeg(a.x, a.y, loiterTarget.x, loiterTarget.y);
+            desiredHdg = compensateHeadingForCurrent(
+              bearingDeg(a.x, a.y, loiterTarget.x, loiterTarget.y),
+              waterMpsApprox,
+              curVec,
+              18
+            );
             throttle = 0.56;
           }
         } else {
-          const rawBrg = bearingDeg(a.x, a.y, startTargetWorld.x, startTargetWorld.y);
+          const rawBrg = compensateHeadingForCurrent(
+            bearingDeg(a.x, a.y, startTargetWorld.x, startTargetWorld.y),
+            waterMpsApprox,
+            curVec,
+            18
+          );
           const stwa = getSignedTwa(wind.twd, rawBrg);
           desiredHdg =
             Math.abs(stwa) < optUp
@@ -413,7 +476,12 @@ export function generateGhostFleet(
       } else if (a.leg === 0) {
         const optUp = getOptimalUpwindTwa(wind.tws);
         const postGunTarget = courseToWorld(a.startLocalX, 30, course.axisDeg);
-        const rawBrg = bearingDeg(a.x, a.y, postGunTarget.x, postGunTarget.y);
+        const rawBrg = compensateHeadingForCurrent(
+          bearingDeg(a.x, a.y, postGunTarget.x, postGunTarget.y),
+          Math.max(1.5, a.waterSpeed * KTS_TO_MPS),
+          curVec,
+          16
+        );
         const stwa = getSignedTwa(wind.twd, rawBrg);
         desiredHdg =
           Math.abs(stwa) < optUp ? normalize360(wind.twd - optUp) : rawBrg;
@@ -427,26 +495,38 @@ export function generateGhostFleet(
           a.tackCooldown = 10 + (i % 7) * 2;
         }
       } else if (activeStep) {
+        const waterMpsApprox = Math.max(1.5, a.waterSpeed * KTS_TO_MPS);
         if (activeStep.kind === 'UPWIND_MARK' && activeStep.target) {
           const tgt = activeStep.target;
           const dM = dist2D(a.x, a.y, tgt.x, tgt.y);
           if (dM <= 20) {
             nearMarkArcClamp = true;
-            desiredHdg = computeTangentialRoundingHeading(
+            const arcHdg = computeTangentialRoundingHeading(
               a.x,
               a.y,
               tgt,
               'PORT',
               a.roundingRadius
             );
+            desiredHdg = compensateHeadingForCurrent(arcHdg, waterMpsApprox, curVec, 20);
           } else {
             const tgtC = worldToCourse(tgt.x, tgt.y, course.axisDeg);
+            const curLeadSec = dM < 120 ? clamp(dM / waterMpsApprox, 0, 12) : 0;
             const entryTarget = courseToWorld(
               tgtC.x + a.roundingRadius,
               tgtC.y - 1.5,
               course.axisDeg
             );
-            desiredHdg = chooseUpwindHeading(a, entryTarget, wind, course, SIM_DT);
+            const upTarget = {
+              x: entryTarget.x - curVec.x * curLeadSec * 0.65,
+              y: entryTarget.y - curVec.y * curLeadSec * 0.65,
+            };
+            const rawUpHdg = chooseUpwindHeading(a, upTarget, wind, course, SIM_DT);
+            desiredHdg = clampUpwindWithCrab(
+              compensateHeadingForCurrent(rawUpHdg, waterMpsApprox, curVec, 14),
+              wind,
+              a.tackSign
+            );
           }
         } else if (activeStep.kind === 'OFFSET_MARK' && activeStep.target) {
           const tgt = activeStep.target;
@@ -454,25 +534,27 @@ export function generateGhostFleet(
           if (dOff <= 22) {
             nearMarkArcClamp = true;
           }
-          desiredHdg = computeTangentialRoundingHeading(
+          const arcHdg = computeTangentialRoundingHeading(
             a.x,
             a.y,
             tgt,
             'PORT',
             a.roundingRadius
           );
+          desiredHdg = compensateHeadingForCurrent(arcHdg, waterMpsApprox, curVec, 22);
         } else if (activeStep.kind === 'REACH_MARK' && activeStep.target) {
           const tgt = activeStep.target;
           const dReach = dist2D(a.x, a.y, tgt.x, tgt.y);
           if (dReach <= 22) {
             nearMarkArcClamp = true;
-            desiredHdg = computeTangentialRoundingHeading(
+            const arcHdg = computeTangentialRoundingHeading(
               a.x,
               a.y,
               tgt,
               'PORT',
               a.roundingRadius
             );
+            desiredHdg = compensateHeadingForCurrent(arcHdg, waterMpsApprox, curVec, 22);
           } else {
             const tgtC = worldToCourse(tgt.x, tgt.y, course.axisDeg);
             const entryWorld = courseToWorld(
@@ -480,7 +562,12 @@ export function generateGhostFleet(
               tgtC.y + 1.5,
               course.axisDeg
             );
-            desiredHdg = bearingDeg(a.x, a.y, entryWorld.x, entryWorld.y);
+            desiredHdg = compensateHeadingForCurrent(
+              bearingDeg(a.x, a.y, entryWorld.x, entryWorld.y),
+              waterMpsApprox,
+              curVec,
+              20
+            );
           }
         } else if (
           activeStep.kind === 'GATE' &&
@@ -493,13 +580,14 @@ export function generateGhostFleet(
           if (dGate <= 22 || a.markApexCleared) {
             nearMarkArcClamp = true;
             const dir = a.gateChoice === 'L' ? 'STARBOARD' : 'PORT';
-            desiredHdg = computeTangentialRoundingHeading(
+            const arcHdg = computeTangentialRoundingHeading(
               a.x,
               a.y,
               gatePt,
               dir,
               a.roundingRadius
             );
+            desiredHdg = compensateHeadingForCurrent(arcHdg, waterMpsApprox, curVec, 22);
           } else {
             const gateC = worldToCourse(gatePt.x, gatePt.y, course.axisDeg);
             const entryX =
@@ -507,7 +595,19 @@ export function generateGhostFleet(
                 ? gateC.x + a.roundingRadius
                 : gateC.x - a.roundingRadius;
             const entryWorld = courseToWorld(entryX, gateC.y + 4, course.axisDeg);
-            desiredHdg = chooseDownwindHeading(a, entryWorld, wind, course, SIM_DT);
+            const rawDownHdg = chooseDownwindHeading(
+              a,
+              entryWorld,
+              wind,
+              course,
+              SIM_DT
+            );
+            desiredHdg = compensateHeadingForCurrent(
+              rawDownHdg,
+              waterMpsApprox,
+              curVec,
+              18
+            );
           }
         } else if (
           activeStep.kind === 'FINISH_LINE' &&
@@ -529,7 +629,12 @@ export function generateGhostFleet(
               maxX - 8
             );
             const finTarget = courseToWorld(targetX, (minY + maxY) * 0.5 + 4, course.axisDeg);
-            desiredHdg = chooseUpwindHeading(a, finTarget, wind, course, SIM_DT);
+            const rawUpHdg = chooseUpwindHeading(a, finTarget, wind, course, SIM_DT);
+            desiredHdg = clampUpwindWithCrab(
+              compensateHeadingForCurrent(rawUpHdg, waterMpsApprox, curVec, 14),
+              wind,
+              a.tackSign
+            );
           } else if (finDir === 'DOWNWIND') {
             const targetX = clamp(
               minX + 14 + (i % 5) * Math.max(4, (maxX - minX - 28) / 4),
@@ -537,7 +642,12 @@ export function generateGhostFleet(
               maxX - 10
             );
             const finTarget = courseToWorld(targetX, (minY + maxY) * 0.5 - 5, course.axisDeg);
-            desiredHdg = chooseDownwindHeading(a, finTarget, wind, course, SIM_DT);
+            desiredHdg = compensateHeadingForCurrent(
+              chooseDownwindHeading(a, finTarget, wind, course, SIM_DT),
+              waterMpsApprox,
+              curVec,
+              18
+            );
           } else {
             // REACH_EAST
             const targetY = clamp(
@@ -546,7 +656,12 @@ export function generateGhostFleet(
               maxY - 6
             );
             const finTarget = courseToWorld((minX + maxX) * 0.5 + 8, targetY, course.axisDeg);
-            desiredHdg = bearingDeg(a.x, a.y, finTarget.x, finTarget.y);
+            desiredHdg = compensateHeadingForCurrent(
+              bearingDeg(a.x, a.y, finTarget.x, finTarget.y),
+              waterMpsApprox,
+              curVec,
+              20
+            );
           }
         }
       } else {
@@ -590,7 +705,9 @@ export function generateGhostFleet(
       const vy = waterMps * Math.cos(rad) + curVec.y;
       a.x += vx * SIM_DT;
       a.y += vy * SIM_DT;
-      a.speed = Math.hypot(vx, vy) * MPS_TO_KTS;
+      const sogMps = Math.hypot(vx, vy);
+      a.speed = sogMps * MPS_TO_KTS;
+      a.cog = sogMps > 1e-4 ? normalize360(radToDeg(Math.atan2(vx, vy))) : a.hdg;
 
       // Prevent crossing start line before t = 0
       if (t < 0) {
@@ -744,7 +861,9 @@ export function getGhostStatesAt(
       x: lerp(f0.x, f1.x, frac),
       y: lerp(f0.y, f1.y, frac),
       hdg: lerpAngle(f0.hdg, f1.hdg, frac),
+      cog: lerpAngle(f0.cog ?? f0.hdg, f1.cog ?? f1.hdg, frac),
       speed: lerp(f0.speed, f1.speed, frac),
+      waterSpeed: lerp(f0.waterSpeed ?? f0.speed, f1.waterSpeed ?? f1.speed, frac),
       turnRate: lerp(f0.turnRate, f1.turnRate, frac),
     };
   });

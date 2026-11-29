@@ -8,6 +8,7 @@ import React, {
 import {
   BoatState,
   CourseConfig,
+  CurrentState,
   PlayerBoatState,
   Point2D,
   ShippingZoneGeo,
@@ -44,6 +45,7 @@ interface RegattaCanvasProps {
   ghosts: BoatState[];
   ghostTrails: Point2D[][];
   wind: WindState;
+  current: CurrentState;
   toggles: ToggleSettings;
   topGhostBadges: TopBoatBadge[];
   leadBoat: BoatState;
@@ -77,6 +79,7 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
       ghosts,
       ghostTrails,
       wind,
+      current,
       toggles,
       topGhostBadges,
       leadBoat,
@@ -150,6 +153,7 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
       ghosts,
       ghostTrails,
       wind,
+      current,
       toggles,
       topGhostBadges,
       leadBoat,
@@ -167,6 +171,7 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
       ghosts,
       ghostTrails,
       wind,
+      current,
       toggles,
       topGhostBadges,
       leadBoat,
@@ -453,6 +458,21 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
     // 3. Wind Vectors (if toggled ON)
     if (s.toggles.windVectors) {
       drawWindVectors(ctx, minWX, maxWX, minWY, maxWY, toScreenX, toScreenY, s.wind, s.raceTime);
+    }
+
+    // 3b. Ocean Current Flow Arrows (pointing TOWARD current.dirDeg, independent toggle)
+    if (s.toggles.currentArrows) {
+      drawCurrentArrows(
+        ctx,
+        minWX,
+        maxWX,
+        minWY,
+        maxWY,
+        toScreenX,
+        toScreenY,
+        s.current,
+        s.raceTime
+      );
     }
 
     // 4. Laylines & 200m / 400m / 600m Wind-Axis Ladder (if toggled ON)
@@ -983,6 +1003,96 @@ function drawWindVectors(
       ctx.fill();
     }
   }
+  ctx.restore();
+}
+
+function drawCurrentArrows(
+  ctx: CanvasRenderingContext2D,
+  minWX: number,
+  maxWX: number,
+  minWY: number,
+  maxWY: number,
+  toScreenX: (x: number) => number,
+  toScreenY: (y: number) => number,
+  current: CurrentState,
+  t: number
+) {
+  if (current.speedKts < 0.01) return;
+
+  const worldSpan = Math.max(100, maxWX - minWX);
+  const rawSpacing = Math.max(130, worldSpan / 9.5);
+  const spacing = Math.ceil(rawSpacing / 50) * 50;
+  // Stagger grid by half-spacing relative to wind arrows so layers remain uncluttered
+  const halfStep = spacing * 0.5;
+  const startX = Math.floor(minWX / spacing) * spacing + halfStep;
+  const endX = Math.ceil(maxWX / spacing) * spacing;
+  const startY = Math.floor(minWY / spacing) * spacing + halfStep;
+  const endY = Math.ceil(maxWY / spacing) * spacing;
+
+  // CRITICAL CONVENTION: current.dirDeg is the direction water flows TOWARD (set)
+  const setRad = degToRad(current.dirDeg);
+  const ux = Math.sin(setRad);
+  const uy = Math.cos(setRad);
+  const driftRate = Math.max(4, current.speedKts * 16);
+  const drift = ((t * driftRate) % spacing + spacing) % spacing;
+
+  const svx = ux;
+  const svy = -uy;
+  const arrowLen = clamp(15 + current.speedKts * 24, 13, 36);
+  const angle = Math.atan2(svy, svx);
+  const chevronSpread = Math.PI / 5.2;
+  const headLen = 6.5;
+
+  ctx.save();
+  ctx.strokeStyle = 'rgba(45, 212, 191, 0.52)';
+  ctx.lineWidth = 2.0;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.setLineDash([]);
+
+  for (let wx = startX; wx <= endX; wx += spacing) {
+    for (let wy = startY; wy <= endY; wy += spacing) {
+      const px = wx + ux * drift * 0.35;
+      const py = wy + uy * drift * 0.35;
+      const sx = toScreenX(px);
+      const sy = toScreenY(py);
+
+      const x0 = sx - svx * (arrowLen * 0.5);
+      const y0 = sy - svy * (arrowLen * 0.5);
+      const x1 = sx + svx * (arrowLen * 0.5);
+      const y1 = sy + svy * (arrowLen * 0.5);
+
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
+
+      // Lead chevron at tip
+      ctx.moveTo(
+        x1 - headLen * Math.cos(angle - chevronSpread),
+        y1 - headLen * Math.sin(angle - chevronSpread)
+      );
+      ctx.lineTo(x1, y1);
+      ctx.lineTo(
+        x1 - headLen * Math.cos(angle + chevronSpread),
+        y1 - headLen * Math.sin(angle + chevronSpread)
+      );
+
+      // Second trailing chevron 5.5px behind for crisp distinction from wind arrows
+      const x2 = x1 - svx * 5.5;
+      const y2 = y1 - svy * 5.5;
+      ctx.moveTo(
+        x2 - (headLen * 0.85) * Math.cos(angle - chevronSpread),
+        y2 - (headLen * 0.85) * Math.sin(angle - chevronSpread)
+      );
+      ctx.lineTo(x2, y2);
+      ctx.lineTo(
+        x2 - (headLen * 0.85) * Math.cos(angle + chevronSpread),
+        y2 - (headLen * 0.85) * Math.sin(angle + chevronSpread)
+      );
+      ctx.stroke();
+    }
+  }
+
   ctx.restore();
 }
 

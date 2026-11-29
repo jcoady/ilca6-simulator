@@ -43,14 +43,40 @@ export interface WindState {
   tws: number; // True Wind Speed in knots
 }
 
+export type TideState = 'RISING' | 'FALLING' | 'SLACK';
+
+export type CurrentSource = 'open-meteo-marine' | 'tidal-fallback' | 'manual';
+
+export interface HourlyMarineSample {
+  hourIndex: number;
+  currentSpeedKts: number;
+  currentDirDeg: number; // Direction water flows TOWARD (set) in degrees [0, 360)
+  seaLevelHeightM: number | null;
+}
+
+export interface CurrentState {
+  speedKts: number;
+  dirDeg: number; // Direction water flows TOWARD (set) in degrees [0, 360)
+  cx: number; // East velocity in m/s
+  cy: number; // North velocity in m/s
+  tideHeightM: number | null;
+  tideState: TideState;
+  source: CurrentSource;
+}
+
 export interface WeatherConfig {
   windDir: number; // Base TWD in degrees [0, 360)
   windSpeedKts: number; // Mean TWS in knots
   gustsKts: number; // Gust TWS in knots
   oscillationDeg: number; // +/- Oscillation amplitude in degrees
-  currentSpeedKts: number; // Ocean current speed in knots
+  currentSpeedKts: number; // Ocean current speed in knots (at race start)
   currentDirDeg: number; // Direction current flows TOWARD (set) in degrees [0, 360)
   waveHeightM: number | null; // Significant wave height in meters
+  raceStartHourFloat?: number;
+  hourlyMarine?: HourlyMarineSample[];
+  tideHeightM?: number | null;
+  tideState?: TideState;
+  currentSource?: CurrentSource;
 }
 
 export interface VenueConfig {
@@ -112,8 +138,9 @@ export interface BoatState {
   x: number;
   y: number;
   hdg: number; // Heading degrees [0, 360)
+  cog?: number; // Course over ground degrees [0, 360)
   speed: number; // Speed over ground (SOG) in knots
-  waterSpeed?: number; // Speed through water in knots
+  waterSpeed?: number; // Speed through water (BSP) in knots
   leg: RaceLeg;
   gateChoice: 'L' | 'R'; // Preferred leeward gate mark
   finishedAt: number | null;
@@ -148,6 +175,8 @@ export interface PlayerBoatState extends BoatState {
 export interface ToggleSettings {
   followMyBoat: boolean;
   windVectors: boolean;
+  currentArrows: boolean;
+  currentPhysics: boolean;
   dirtyAirCones: boolean;
   laylinesAndLadder: boolean;
   leaderLine: boolean;
@@ -159,7 +188,9 @@ export interface ToggleSettings {
 export interface HudTelemetry {
   raceTime: number;
   sog: number;
+  bsp: number;
   hdg: number;
+  cog: number;
   twaAbs: number;
   tack: TackSide;
   twd: number;
@@ -172,6 +203,12 @@ export interface HudTelemetry {
   rank: number;
   totalBoats: number;
   leg: RaceLeg;
+  currentSpeedKts: number;
+  currentDirDeg: number;
+  tideHeightM: number | null;
+  tideState: TideState;
+  currentSource: CurrentSource;
+  currentPhysicsEnabled: boolean;
 }
 
 export interface TopBoatBadge {

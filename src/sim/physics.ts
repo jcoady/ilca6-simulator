@@ -26,7 +26,7 @@ import {
   worldToCourse,
 } from './math';
 import { getIlca6PolarSpeed, getOptimalDownwindTwa, getOptimalUpwindTwa } from './polar';
-import { DEFAULT_WEATHER_CONFIG, getCurrentVectorMps } from './wind';
+import { DEFAULT_WEATHER_CONFIG, getCurrentAt } from './wind';
 
 export const DIRTY_AIR_PENALTY = 0.78; // -22% speed penalty in dirty air
 export const DIRTY_AIR_LENGTH = 56; // meters
@@ -116,6 +116,7 @@ export function createInitialPlayerState(
     x: worldPos.x,
     y: worldPos.y,
     hdg: startHdg,
+    cog: startHdg,
     speed: startPolar * 0.65,
     waterSpeed: startPolar * 0.65,
     leg: 0,
@@ -159,6 +160,7 @@ export function createDropBesideLeaderState(
     x,
     y,
     hdg: leader.hdg,
+    cog: leader.cog ?? leader.hdg,
     speed: leader.speed,
     waterSpeed: leader.waterSpeed ?? leader.speed,
     leg: leader.leg >= finishLeg ? Math.max(1, finishLeg - 1) : leader.leg,
@@ -177,6 +179,8 @@ export function createDropBesideLeaderState(
   };
 }
 
+export const MANUAL_RUDDER_RATE_DEG_PER_SEC = 31; // Halved from 62°/sec for fine trim control
+
 export interface PlayerControlInput {
   steerLeft: boolean;
   steerRight: boolean;
@@ -191,7 +195,9 @@ export function stepPlayerBoat(
   t: number,
   dt: number,
   course: CourseConfig = COURSE,
-  weather: WeatherConfig = DEFAULT_WEATHER_CONFIG
+  weather: WeatherConfig = DEFAULT_WEATHER_CONFIG,
+  currentPhysicsEnabled: boolean = true,
+  manualSteerDt: number = dt
 ): PlayerBoatState {
   if (dt <= 0) return prev;
 
@@ -203,9 +209,9 @@ export function stepPlayerBoat(
 
   if (manualSteer !== 0) {
     autoTackTargetSignedTwa = null;
-    const rudderRate = 62;
+    const rudderRate = MANUAL_RUDDER_RATE_DEG_PER_SEC;
     turnRate = manualSteer * rudderRate;
-    hdg = normalize360(hdg + turnRate * dt);
+    hdg = normalize360(hdg + turnRate * manualSteerDt);
   } else if (input.triggerTackGybe) {
     const currentSignedTwa = getSignedTwa(wind.twd, hdg);
     const absTwa = Math.abs(currentSignedTwa);
@@ -254,15 +260,19 @@ export function stepPlayerBoat(
   const alpha = 1 - Math.exp(-dt / tau);
   const waterSpeed = prevWaterSpeed + (targetWaterSpeed - prevWaterSpeed) * alpha;
 
-  // Advance position with hull velocity + ocean current drift vector
+  // Advance position with hull velocity (BSP) + time-varying ocean current drift vector
   const waterMps = waterSpeed * KTS_TO_MPS;
   const hdgRad = degToRad(hdg);
-  const curVec: Point2D = getCurrentVectorMps(weather);
-  const vx = waterMps * Math.sin(hdgRad) + curVec.x;
-  const vy = waterMps * Math.cos(hdgRad) + curVec.y;
+  const cur = currentPhysicsEnabled ? getCurrentAt(t, weather) : null;
+  const curX = cur ? cur.cx : 0;
+  const curY = cur ? cur.cy : 0;
+  const vx = waterMps * Math.sin(hdgRad) + curX;
+  const vy = waterMps * Math.cos(hdgRad) + curY;
   const nextX = prev.x + vx * dt;
   const nextY = prev.y + vy * dt;
-  const speed = Math.hypot(vx, vy) * MPS_TO_KTS;
+  const sogMps = Math.hypot(vx, vy);
+  const speed = sogMps * MPS_TO_KTS;
+  const cog = sogMps > 1e-4 ? normalize360(radToDeg(Math.atan2(vx, vy))) : hdg;
 
   let leg = prev.leg;
   let isOcs = prev.isOcs;
@@ -541,6 +551,7 @@ export function stepPlayerBoat(
     x: nextX,
     y: nextY,
     hdg,
+    cog,
     speed,
     waterSpeed,
     leg,

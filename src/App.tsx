@@ -8,7 +8,7 @@ import { RegattaMapHandle, RegattaMapLayer } from './components/RegattaMapLayer'
 import { SelectedBoatCard } from './components/SelectedBoatCard';
 import { TopLeftToggles } from './components/TopLeftToggles';
 import { VakarosHud } from './components/VakarosHud';
-import { DEFAULT_VENUE } from './services/openMeteo';
+import { DEFAULT_VENUE, fetchOpenMeteoConditions } from './services/openMeteo';
 import {
   BUILTIN_SHIPPING_ZONES,
   fetchShorelinePolylines,
@@ -36,7 +36,7 @@ import {
   DirtyAirCone,
   stepPlayerBoat,
 } from './sim/physics';
-import { DEFAULT_WEATHER_CONFIG, getWindAt } from './sim/wind';
+import { DEFAULT_WEATHER_CONFIG, getCurrentAt, getWindAt } from './sim/wind';
 import {
   BoatState,
   CourseFormat,
@@ -93,6 +93,18 @@ export default function App() {
     [overpassShippingZones, venue.originLat, venue.originLon]
   );
   const [shoreToast, setShoreToast] = useState<string | null>(null);
+  const [toggles, setToggles] = useState<ToggleSettings>({
+    followMyBoat: true,
+    windVectors: true,
+    currentArrows: true,
+    currentPhysics: true,
+    dirtyAirCones: true,
+    laylinesAndLadder: true,
+    leaderLine: true,
+    shippingLanes: true,
+    racingArea: true,
+    mapLayer: true,
+  });
 
   const baseCourse = useMemo(
     () =>
@@ -116,10 +128,10 @@ export default function App() {
     ]
   );
 
-  // Pre-generate ghost fleet whenever course geometry or weather configuration changes
+  // Pre-generate ghost fleet whenever course geometry, weather, or current physics toggle changes
   const ghostFleet = useMemo(
-    () => generateGhostFleet(baseCourse, weather),
-    [baseCourse, weather]
+    () => generateGhostFleet(baseCourse, weather, toggles.currentPhysics),
+    [baseCourse, weather, toggles.currentPhysics]
   );
 
   const dynamicSimEndTime = useMemo(
@@ -150,17 +162,6 @@ export default function App() {
   const [placeOnWaterMode, setPlaceOnWaterMode] = useState<boolean>(false);
   const [mapStatus, setMapStatus] = useState<'loading' | 'ready' | 'error'>('loading');
 
-  const [toggles, setToggles] = useState<ToggleSettings>({
-    followMyBoat: true,
-    windVectors: true,
-    dirtyAirCones: true,
-    laylinesAndLadder: true,
-    leaderLine: true,
-    shippingLanes: true,
-    racingArea: true,
-    mapLayer: true,
-  });
-
   const [selectedBoatId, setSelectedBoatId] = useState<string | null>(null);
   const [followedBoatId, setFollowedBoatId] = useState<string | null>('player');
 
@@ -181,10 +182,13 @@ export default function App() {
   const courseRef = useRef(course);
   const weatherRef = useRef(weather);
   const ghostFleetRef = useRef(ghostFleet);
+  const currentPhysicsRef = useRef<boolean>(toggles.currentPhysics);
+  const userModifiedWeatherRef = useRef<boolean>(false);
 
   courseRef.current = course;
   weatherRef.current = weather;
   ghostFleetRef.current = ghostFleet;
+  currentPhysicsRef.current = toggles.currentPhysics;
 
   const keysRef = useRef<{ left: boolean; right: boolean }>({
     left: false,
@@ -301,6 +305,10 @@ export default function App() {
 
         const subSteps = Math.max(1, Math.ceil(simDelta / 0.05));
         const subDt = (targetTime - raceTimeRef.current) / subSteps;
+        const manualSubDt =
+          simDelta > 0
+            ? (realDt * ((targetTime - raceTimeRef.current) / simDelta)) / subSteps
+            : realDt / subSteps;
 
         let curT = raceTimeRef.current;
         let curPlayer = playerRef.current;
@@ -328,7 +336,9 @@ export default function App() {
             curT + subDt,
             subDt,
             curCourse,
-            curWeather
+            curWeather,
+            currentPhysicsRef.current,
+            manualSubDt
           );
           curT += subDt;
           recordSnapshot(curT, curPlayer);
@@ -423,7 +433,8 @@ export default function App() {
               curT + dt,
               dt,
               curCourse,
-              curWeather
+              curWeather,
+              currentPhysicsRef.current
             );
             curT += dt;
             recordSnapshot(curT, curPlayer);
@@ -662,7 +673,7 @@ export default function App() {
     [showShoreToast]
   );
 
-  // Run initial 1,000m shoreline clearance validation for the default venue on mount
+  // Run initial shoreline clearance & Open-Meteo marine/tide fetch for default venue on mount
   useEffect(() => {
     void validateAndAdjustPlacement({
       format: 'W2',
@@ -677,6 +688,23 @@ export default function App() {
       resetRaceIfAdjusted: true,
       weatherSnapshot: DEFAULT_WEATHER_CONFIG,
     });
+
+    let cancelled = false;
+    void fetchOpenMeteoConditions(
+      DEFAULT_VENUE.originLat,
+      DEFAULT_VENUE.originLon,
+      DEFAULT_VENUE.date,
+      DEFAULT_VENUE.hour,
+      DEFAULT_WEATHER_CONFIG,
+      DEFAULT_VENUE.minute
+    ).then((summary) => {
+      if (cancelled || userModifiedWeatherRef.current) return;
+      setWeather(summary.weather);
+    });
+
+    return () => {
+      cancelled = true;
+    };
   }, [validateAndAdjustPlacement]);
 
   const handleApplySetup = useCallback(
@@ -688,6 +716,7 @@ export default function App() {
       venue: VenueConfig;
       weather: WeatherConfig;
     }) => {
+      userModifiedWeatherRef.current = true;
       setBeatLengthOverride(undefined);
       const nextCourse = buildCourse({
         format: params.format,
@@ -839,6 +868,13 @@ export default function App() {
         } else {
           setFollowedBoatId((cur) => (cur === 'player' ? null : cur));
         }
+      } else if (key === 'currentPhysics') {
+        // Reset recorded player snapshots when toggling current physics so scrubbing matches
+        historyRef.current.clear();
+        historyRef.current.set(
+          bucketForTime(raceTimeRef.current),
+          playerRef.current
+        );
       }
       return { ...prev, [key]: nextVal };
     });
@@ -871,6 +907,7 @@ export default function App() {
 
   // Derive current frame ghost states, trails, rankings, top 3 ghost badges, and HUD telemetry
   const wind = getWindAt(raceTime, weather);
+  const current = getCurrentAt(raceTime, weather);
   const ghosts = getGhostStatesAt(ghostFleet, raceTime, course.simEndTime);
   const ghostTrails = ghostFleet.map((track) =>
     getGhostTrailAt(track, raceTime, 16, course.simEndTime)
@@ -928,7 +965,9 @@ export default function App() {
   const telemetry: HudTelemetry = {
     raceTime,
     sog: player.speed,
+    bsp: player.waterSpeed ?? player.speed,
     hdg: player.hdg,
+    cog: player.cog ?? player.hdg,
     twaAbs: Math.abs(signedTwa),
     tack: signedTwa >= 0 ? 'STBD' : 'PORT',
     twd: wind.twd,
@@ -944,6 +983,12 @@ export default function App() {
     rank: playerRank,
     totalBoats: ghosts.length + 1,
     leg: player.leg,
+    currentSpeedKts: current.speedKts,
+    currentDirDeg: current.dirDeg,
+    tideHeightM: current.tideHeightM,
+    tideState: current.tideState,
+    currentSource: current.source,
+    currentPhysicsEnabled: toggles.currentPhysics,
   };
 
   return (
@@ -966,6 +1011,7 @@ export default function App() {
         ghosts={ghosts}
         ghostTrails={ghostTrails}
         wind={wind}
+        current={current}
         toggles={toggles}
         topGhostBadges={topGhostBadges}
         leadBoat={leadBoat}
@@ -1047,6 +1093,7 @@ export default function App() {
         <VakarosHud
           telemetry={telemetry}
           course={course}
+          showCurrentCard={toggles.currentArrows}
           onRetryStart={handleRetryStart}
           onDropBesideLeader={handleDropBesideLeader}
         />

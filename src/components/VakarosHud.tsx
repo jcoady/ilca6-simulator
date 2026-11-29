@@ -19,6 +19,7 @@ import { CourseConfig, HudTelemetry, RaceLeg } from '../types/regatta';
 interface VakarosHudProps {
   telemetry: HudTelemetry;
   course: CourseConfig;
+  showCurrentCard?: boolean;
   onRetryStart: () => void;
   onDropBesideLeader: () => void;
 }
@@ -40,6 +41,7 @@ function getLegLabel(leg: RaceLeg, course: CourseConfig): string {
 export const VakarosHud: React.FC<VakarosHudProps> = ({
   telemetry,
   course,
+  showCurrentCard = true,
   onRetryStart,
   onDropBesideLeader,
 }) => {
@@ -150,7 +152,7 @@ export const VakarosHud: React.FC<VakarosHudProps> = ({
 
       {/* Primary Vakaros Data Grid */}
       <div className="grid grid-cols-2 divide-x divide-y divide-slate-800/90">
-        {/* SOG */}
+        {/* SOG (+ BSP & COG sub-readout) */}
         <div className="px-3.5 py-2.5">
           <div className="flex items-center justify-between text-[11px] text-slate-400 font-medium">
             <span>SOG</span>
@@ -169,6 +171,16 @@ export const VakarosHud: React.FC<VakarosHudProps> = ({
               {telemetry.sog.toFixed(1)}
             </span>
             <span className="font-mono text-xs text-slate-400">kts</span>
+          </div>
+          <div className="mt-0.5 font-mono tabular-nums text-[10px] text-slate-400">
+            {telemetry.currentPhysicsEnabled ? (
+              <>
+                BSP {telemetry.bsp.toFixed(1)} · COG{' '}
+                {String(Math.round(telemetry.cog)).padStart(3, '0')}°
+              </>
+            ) : (
+              <span>BSP {telemetry.bsp.toFixed(1)} (Current OFF)</span>
+            )}
           </div>
         </div>
 
@@ -245,6 +257,67 @@ export const VakarosHud: React.FC<VakarosHudProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Compact Tide & Current Readout Card (shown when Current Arrows is ON) */}
+      {showCurrentCard && (
+        <div className="px-3.5 py-2 border-t border-slate-800/90 bg-[#07111c]/80 space-y-1">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="text-[11px] text-slate-400 font-medium">
+              Current
+            </span>
+            <span className="font-mono tabular-nums text-xs font-semibold text-teal-300">
+              {telemetry.currentSpeedKts.toFixed(2)} kts →{' '}
+              {String(Math.round(telemetry.currentDirDeg)).padStart(3, '0')}°T{' '}
+              <span className="text-[10px] font-normal text-slate-400">
+                (Set &amp; Drift)
+              </span>
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="text-[11px] text-slate-400 font-medium">Tide</span>
+            <span className="font-mono tabular-nums text-[11px] font-semibold text-slate-200">
+              {telemetry.tideHeightM !== null
+                ? `${telemetry.tideHeightM.toFixed(2)} m`
+                : '—'}{' '}
+              <span className="text-slate-500">•</span>{' '}
+              <span
+                className={
+                  telemetry.tideState === 'RISING'
+                    ? 'text-emerald-300'
+                    : telemetry.tideState === 'FALLING'
+                    ? 'text-amber-300'
+                    : 'text-slate-300'
+                }
+              >
+                {telemetry.tideState === 'RISING'
+                  ? 'Rising (Flood)'
+                  : telemetry.tideState === 'FALLING'
+                  ? 'Falling (Ebb)'
+                  : 'Slack'}
+              </span>
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400">
+            <span>
+              Source:{' '}
+              <span className="font-mono text-slate-300">
+                {telemetry.currentSource === 'open-meteo-marine'
+                  ? 'Open-Meteo Marine'
+                  : telemetry.currentSource === 'tidal-fallback'
+                  ? 'Tidal Fallback'
+                  : 'Manual'}
+              </span>
+            </span>
+            {!telemetry.currentPhysicsEnabled && (
+              <span className="font-mono font-semibold text-amber-400">
+                Physics OFF
+              </span>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Collapsible COURSE Info & Start Bias Box */}
       <div className="border-t border-slate-800/90 bg-[#080e1a]/80">

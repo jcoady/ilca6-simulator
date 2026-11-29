@@ -1,5 +1,13 @@
-import { Point2D, WeatherConfig, WindState } from '../types/regatta';
-import { degToRad, KTS_TO_MPS, normalize360, normalizeSigned180 } from './math';
+import { CurrentState, Point2D, TideState, WeatherConfig, WindState } from '../types/regatta';
+import {
+  clamp,
+  degToRad,
+  KTS_TO_MPS,
+  lerp,
+  lerpAngle,
+  normalize360,
+  normalizeSigned180,
+} from './math';
 
 export const BASE_TWD = 0; // Default Mean True Wind Direction (000° North)
 
@@ -8,9 +16,13 @@ export const DEFAULT_WEATHER_CONFIG: WeatherConfig = {
   windSpeedKts: 11.0,
   gustsKts: 13.0,
   oscillationDeg: 10.5,
-  currentSpeedKts: 0.0,
-  currentDirDeg: 90,
-  waveHeightM: null,
+  currentSpeedKts: 0.35,
+  currentDirDeg: 112,
+  waveHeightM: 0.6,
+  raceStartHourFloat: 16.9,
+  tideHeightM: 1.28,
+  tideState: 'RISING',
+  currentSource: 'tidal-fallback',
 };
 
 /**
@@ -21,7 +33,7 @@ export function getWindAt(
   t: number,
   weather: WeatherConfig = DEFAULT_WEATHER_CONFIG
 ): WindState {
-  const clampedT = Math.max(-60, Math.min(1800, t));
+  const clampedT = Math.max(-60, Math.min(3600, t));
   const gustSpread = Math.max(0, weather.gustsKts - weather.windSpeedKts);
 
   // Directional oscillation scaled by configured oscillationDeg & gust spread
@@ -48,19 +60,70 @@ export function getWindAt(
 }
 
 /**
+ * Interpolates time-varying ocean current speed, direction (TOWARD / set),
+ * tide height, and tide state across the race timeline.
+ * Direction convention: 0° = flowing North, 90° = flowing East (NO +180°).
+ */
+export function getCurrentAt(
+  t: number,
+  weather: WeatherConfig = DEFAULT_WEATHER_CONFIG
+): CurrentState {
+  let speedKts = weather.currentSpeedKts ?? 0;
+  let dirDeg = weather.currentDirDeg ?? 90;
+  let tideHeightM: number | null = weather.tideHeightM ?? null;
+  let tideState: TideState = weather.tideState ?? 'SLACK';
+  const source = weather.currentSource ?? 'manual';
+
+  const samples = weather.hourlyMarine;
+  if (
+    samples &&
+    samples.length >= 2 &&
+    typeof weather.raceStartHourFloat === 'number'
+  ) {
+    const absHour = clamp(
+      weather.raceStartHourFloat + t / 3600,
+      0,
+      samples.length - 1
+    );
+    const h0 = Math.min(samples.length - 2, Math.floor(absHour));
+    const h1 = h0 + 1;
+    const frac = clamp(absHour - h0, 0, 1);
+
+    const s0 = samples[h0];
+    const s1 = samples[h1];
+    speedKts = lerp(s0.currentSpeedKts, s1.currentSpeedKts, frac);
+    dirDeg = lerpAngle(s0.currentDirDeg, s1.currentDirDeg, frac);
+
+    if (s0.seaLevelHeightM !== null && s1.seaLevelHeightM !== null) {
+      tideHeightM = lerp(s0.seaLevelHeightM, s1.seaLevelHeightM, frac);
+      const slope = s1.seaLevelHeightM - s0.seaLevelHeightM;
+      tideState = slope > 0.03 ? 'RISING' : slope < -0.03 ? 'FALLING' : 'SLACK';
+    } else if (s0.seaLevelHeightM !== null) {
+      tideHeightM = s0.seaLevelHeightM;
+    }
+  }
+
+  const mps = Math.max(0, speedKts) * KTS_TO_MPS;
+  const rad = degToRad(dirDeg);
+  return {
+    speedKts,
+    dirDeg: normalize360(dirDeg),
+    cx: mps * Math.sin(rad),
+    cy: mps * Math.cos(rad),
+    tideHeightM,
+    tideState,
+    source,
+  };
+}
+
+/**
  * Returns ocean current drift vector (cx, cy) in meters/sec (East, North).
  * Current direction is the direction water flows TOWARD (set).
  */
 export function getCurrentVectorMps(
-  weather: WeatherConfig = DEFAULT_WEATHER_CONFIG
+  weather: WeatherConfig = DEFAULT_WEATHER_CONFIG,
+  t: number = 0
 ): Point2D {
-  if (!weather.currentSpeedKts || weather.currentSpeedKts <= 0) {
-    return { x: 0, y: 0 };
-  }
-  const mps = weather.currentSpeedKts * KTS_TO_MPS;
-  const rad = degToRad(weather.currentDirDeg);
-  return {
-    x: mps * Math.sin(rad),
-    y: mps * Math.cos(rad),
-  };
+  const cur = getCurrentAt(t, weather);
+  return { x: cur.cx, y: cur.cy };
 }

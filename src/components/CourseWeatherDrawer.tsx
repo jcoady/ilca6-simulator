@@ -575,32 +575,36 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
               )}
 
               {/* Fetched Weather Summary */}
-              <div className="grid grid-cols-4 gap-2 pt-2 border-t border-slate-800/80 text-center">
-                <div className="p-1.5 rounded-lg bg-[#060b14]/80">
-                  <div className="text-[10px] text-slate-400">Wind</div>
-                  <div className="font-mono text-xs font-bold text-sky-300">
-                    {String(Math.round(draftWeather.windDir)).padStart(3, '0')}° /{' '}
-                    {draftWeather.windSpeedKts.toFixed(1)}
+              <div className="space-y-1.5 pt-2 border-t border-slate-800/80">
+                <div className="grid grid-cols-4 gap-2 text-center">
+                  <div className="p-1.5 rounded-lg bg-[#060b14]/80">
+                    <div className="text-[10px] text-slate-400">Wind</div>
+                    <div className="font-mono text-xs font-bold text-sky-300">
+                      {String(Math.round(draftWeather.windDir)).padStart(3, '0')}° /{' '}
+                      {draftWeather.windSpeedKts.toFixed(1)}
+                    </div>
                   </div>
-                </div>
-                <div className="p-1.5 rounded-lg bg-[#060b14]/80">
-                  <div className="text-[10px] text-slate-400">Gusts</div>
-                  <div className="font-mono text-xs font-bold text-amber-300">
-                    {draftWeather.gustsKts.toFixed(1)} kts
+                  <div className="p-1.5 rounded-lg bg-[#060b14]/80">
+                    <div className="text-[10px] text-slate-400">Gusts</div>
+                    <div className="font-mono text-xs font-bold text-amber-300">
+                      {draftWeather.gustsKts.toFixed(1)} kts
+                    </div>
                   </div>
-                </div>
-                <div className="p-1.5 rounded-lg bg-[#060b14]/80">
-                  <div className="text-[10px] text-slate-400">Current</div>
-                  <div className="font-mono text-xs font-bold text-emerald-300">
-                    {draftWeather.currentSpeedKts.toFixed(2)} kts
+                  <div className="p-1.5 rounded-lg bg-[#060b14]/80">
+                    <div className="text-[10px] text-slate-400">Current</div>
+                    <div className="font-mono text-xs font-bold text-teal-300">
+                      {draftWeather.currentSpeedKts.toFixed(2)}k →{' '}
+                      {String(Math.round(draftWeather.currentDirDeg)).padStart(3, '0')}°
+                    </div>
                   </div>
-                </div>
-                <div className="p-1.5 rounded-lg bg-[#060b14]/80">
-                  <div className="text-[10px] text-slate-400">Waves</div>
-                  <div className="font-mono text-xs font-bold text-slate-200">
-                    {draftWeather.waveHeightM !== null
-                      ? `${draftWeather.waveHeightM.toFixed(1)} m`
-                      : '—'}
+                  <div className="p-1.5 rounded-lg bg-[#060b14]/80">
+                    <div className="text-[10px] text-slate-400">Waves / Tide</div>
+                    <div className="font-mono text-xs font-bold text-slate-200">
+                      {draftWeather.waveHeightM !== null
+                        ? `${draftWeather.waveHeightM.toFixed(1)}m`
+                        : '—'}{' '}
+                      / {draftWeather.tideHeightM != null ? `${draftWeather.tideHeightM.toFixed(1)}m` : '—'}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -698,6 +702,10 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
                     setDraftWeather((w) => ({
                       ...w,
                       currentSpeedKts: Math.max(0, Math.min(3, Number(e.target.value) || 0)),
+                      hourlyMarine: undefined,
+                      tideHeightM: null,
+                      tideState: 'SLACK',
+                      currentSource: 'manual',
                     }))
                   }
                   className="w-full px-2 py-1 rounded bg-[#060b14] border border-slate-700 font-mono text-slate-100"
@@ -715,6 +723,10 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
                     setDraftWeather((w) => ({
                       ...w,
                       currentDirDeg: ((Number(e.target.value) % 360) + 360) % 360,
+                      hourlyMarine: undefined,
+                      tideHeightM: null,
+                      tideState: 'SLACK',
+                      currentSource: 'manual',
                     }))
                   }
                   className="w-full px-2 py-1 rounded bg-[#060b14] border border-slate-700 font-mono text-slate-100"

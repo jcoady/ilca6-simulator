@@ -1,7 +1,9 @@
 import React from 'react';
 import {
+  Activity,
   Crosshair,
   Wind,
+  Waves,
   AlertTriangle,
   Compass,
   Crown,
@@ -32,7 +34,7 @@ export const TopLeftToggles: React.FC<TopLeftTogglesProps> = ({
     key: keyof ToggleSettings;
     label: string;
     icon: React.ReactNode;
-    accent?: 'sky' | 'amber' | 'indigo' | 'red';
+    accent?: 'sky' | 'amber' | 'indigo' | 'red' | 'teal' | 'emerald';
   }[] = [
     {
       key: 'followMyBoat',
@@ -43,6 +45,20 @@ export const TopLeftToggles: React.FC<TopLeftTogglesProps> = ({
       key: 'windVectors',
       label: 'Wind Vectors',
       icon: <Wind className="w-3.5 h-3.5" />,
+    },
+    {
+      key: 'currentArrows',
+      label: 'Current Arrows',
+      icon: <Waves className="w-3.5 h-3.5" />,
+      accent: 'teal',
+    },
+    {
+      key: 'currentPhysics',
+      label: toggles.currentPhysics
+        ? 'Current Physics: ON'
+        : 'Current Physics: OFF',
+      icon: <Activity className="w-3.5 h-3.5" />,
+      accent: 'emerald',
     },
     {
       key: 'dirtyAirCones',
@@ -91,6 +107,10 @@ export const TopLeftToggles: React.FC<TopLeftTogglesProps> = ({
               ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-400/55'
               : item.accent === 'red'
               ? 'bg-rose-500/20 text-rose-300 border border-rose-400/55'
+              : item.accent === 'teal'
+              ? 'bg-teal-400/20 text-teal-300 border border-teal-400/55'
+              : item.accent === 'emerald'
+              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/55'
               : 'bg-sky-500/20 text-sky-300 border border-sky-400/50';
           return (
             <button
