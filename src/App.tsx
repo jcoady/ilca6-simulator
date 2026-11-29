@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Crosshair } from 'lucide-react';
+import { Crosshair, MapPin, Maximize2, Minus, Plus, X } from 'lucide-react';
+import { CourseWeatherDrawer } from './components/CourseWeatherDrawer';
 import { LeaderboardDrawer } from './components/LeaderboardDrawer';
 import { PlaybackBar } from './components/PlaybackBar';
-import { RegattaCanvas } from './components/RegattaCanvas';
+import { RegattaCanvas, RegattaCanvasHandle } from './components/RegattaCanvas';
+import { RegattaMapHandle, RegattaMapLayer } from './components/RegattaMapLayer';
 import { SelectedBoatCard } from './components/SelectedBoatCard';
 import { TopLeftToggles } from './components/TopLeftToggles';
 import { VakarosHud } from './components/VakarosHud';
+import { DEFAULT_VENUE } from './services/openMeteo';
 import {
-  COURSE,
+  buildCourse,
   getBoatCourseScore,
   getDistanceToStartLine,
 } from './sim/course';
@@ -15,7 +18,6 @@ import {
   generateGhostFleet,
   getGhostStatesAt,
   getGhostTrailAt,
-  SIM_END_TIME,
   SIM_START_TIME,
 } from './sim/fleet';
 import { clamp, getSignedTwa } from './sim/math';
@@ -26,26 +28,54 @@ import {
   DirtyAirCone,
   stepPlayerBoat,
 } from './sim/physics';
-import { getWindAt } from './sim/wind';
+import { DEFAULT_WEATHER_CONFIG, getWindAt } from './sim/wind';
 import {
   BoatState,
+  CourseFormat,
   HudTelemetry,
   PlayerBoatState,
   RankedBoatEntry,
   ToggleSettings,
   TopBoatBadge,
+  VenueConfig,
+  WeatherConfig,
 } from './types/regatta';
 
 const HISTORY_STEP = 0.5;
 
 export default function App() {
-  // Pre-generate 25-boat ILCA 6 ghost fleet once
-  const ghostFleet = useMemo(() => generateGhostFleet(COURSE), []);
+  const [courseFormat, setCourseFormat] = useState<CourseFormat>('W2');
+  const [autoScaleToWind, setAutoScaleToWind] = useState<boolean>(false);
+  const [startBiasDeg, setStartBiasDeg] = useState<number>(0);
+  const [venue, setVenue] = useState<VenueConfig>(DEFAULT_VENUE);
+  const [weather, setWeather] = useState<WeatherConfig>(DEFAULT_WEATHER_CONFIG);
+
+  const course = useMemo(
+    () =>
+      buildCourse({
+        format: courseFormat,
+        axisDeg: weather.windDir,
+        startBiasDeg,
+        autoScaleToWind,
+        windSpeedKts: weather.windSpeedKts,
+      }),
+    [courseFormat, weather.windDir, weather.windSpeedKts, startBiasDeg, autoScaleToWind]
+  );
+
+  // Pre-generate ghost fleet whenever course or weather configuration changes
+  const ghostFleet = useMemo(
+    () => generateGhostFleet(course, weather),
+    [course, weather]
+  );
 
   const [raceTime, setRaceTime] = useState<number>(SIM_START_TIME);
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
   const [speedMultiplier, setSpeedMultiplier] = useState<1 | 2 | 5>(1);
   const [cameraResetSignal, setCameraResetSignal] = useState<number>(0);
+  const [isSetupOpen, setIsSetupOpen] = useState<boolean>(false);
+  const [placeOnWaterMode, setPlaceOnWaterMode] = useState<boolean>(false);
+  const [mapReady, setMapReady] = useState<boolean>(false);
+  const [mapStatus, setMapStatus] = useState<'loading' | 'ready' | 'error'>('loading');
 
   const [toggles, setToggles] = useState<ToggleSettings>({
     followMyBoat: true,
@@ -53,20 +83,31 @@ export default function App() {
     dirtyAirCones: true,
     laylinesAndLadder: true,
     leaderLine: true,
+    mapLayer: true,
   });
 
   const [selectedBoatId, setSelectedBoatId] = useState<string | null>(null);
   const [followedBoatId, setFollowedBoatId] = useState<string | null>('player');
 
   const [player, setPlayer] = useState<PlayerBoatState>(() =>
-    createInitialPlayerState(getWindAt(SIM_START_TIME))
+    createInitialPlayerState(getWindAt(SIM_START_TIME, weather), course)
   );
+
+  const mapSyncRef = useRef<RegattaMapHandle | null>(null);
+  const canvasControlRef = useRef<RegattaCanvasHandle | null>(null);
 
   // Refs for smooth 60fps animation loop & keyboard state
   const raceTimeRef = useRef<number>(SIM_START_TIME);
   const playerRef = useRef<PlayerBoatState>(player);
   const isPlayingRef = useRef<boolean>(isPlaying);
   const speedRef = useRef<1 | 2 | 5>(speedMultiplier);
+  const courseRef = useRef(course);
+  const weatherRef = useRef(weather);
+  const ghostFleetRef = useRef(ghostFleet);
+
+  courseRef.current = course;
+  weatherRef.current = weather;
+  ghostFleetRef.current = ghostFleet;
 
   const keysRef = useRef<{ left: boolean; right: boolean }>({
     left: false,
@@ -77,7 +118,6 @@ export default function App() {
   // Recorded player timeline snapshots keyed by 0.5s bucket index
   const historyRef = useRef<Map<number, PlayerBoatState>>(new Map());
 
-  // Seed initial snapshot
   useEffect(() => {
     historyRef.current.set(0, playerRef.current);
   }, []);
@@ -109,9 +149,22 @@ export default function App() {
     }
   }, []);
 
-  // Keyboard controls: ArrowLeft/ArrowRight or A/D to steer, Space to tack/gybe
+  // Keyboard controls: ArrowLeft/ArrowRight or A/D to steer, Space to tack/gybe, Esc cancels Place on Water
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLSelectElement ||
+        e.target instanceof HTMLTextAreaElement
+      ) {
+        return;
+      }
+
+      if (e.code === 'Escape' && placeOnWaterMode) {
+        setPlaceOnWaterMode(false);
+        return;
+      }
+
       if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
         e.preventDefault();
         keysRef.current.left = true;
@@ -147,7 +200,7 @@ export default function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, []);
+  }, [placeOnWaterMode]);
 
   // Main requestAnimationFrame simulation loop
   useEffect(() => {
@@ -158,11 +211,17 @@ export default function App() {
       const realDt = Math.min(0.05, (now - lastTs) / 1000);
       lastTs = now;
 
-      if (isPlayingRef.current && raceTimeRef.current < SIM_END_TIME) {
-        const simDelta = realDt * speedRef.current;
-        const targetTime = Math.min(SIM_END_TIME, raceTimeRef.current + simDelta);
+      const curCourse = courseRef.current;
+      const curWeather = weatherRef.current;
+      const curFleet = ghostFleetRef.current;
 
-        // Substep physics cleanly (max 0.05s per substep for accurate turns)
+      if (isPlayingRef.current && raceTimeRef.current < curCourse.simEndTime) {
+        const simDelta = realDt * speedRef.current;
+        const targetTime = Math.min(
+          curCourse.simEndTime,
+          raceTimeRef.current + simDelta
+        );
+
         const subSteps = Math.max(1, Math.ceil(simDelta / 0.05));
         const subDt = (targetTime - raceTimeRef.current) / subSteps;
 
@@ -171,8 +230,8 @@ export default function App() {
 
         for (let s = 0; s < subSteps; s++) {
           const midT = curT + subDt * 0.5;
-          const wind = getWindAt(midT);
-          const ghostsAtMid = getGhostStatesAt(ghostFleet, midT);
+          const wind = getWindAt(midT, curWeather);
+          const ghostsAtMid = getGhostStatesAt(curFleet, midT, curCourse.simEndTime);
           const ghostCones: DirtyAirCone[] = ghostsAtMid.map((g) =>
             computeDirtyAirCone(g, wind)
           );
@@ -191,13 +250,13 @@ export default function App() {
             ghostCones,
             curT + subDt,
             subDt,
-            COURSE
+            curCourse,
+            curWeather
           );
           curT += subDt;
           recordSnapshot(curT, curPlayer);
         }
 
-        // Prune any future branched history if user steered after scrubbing back
         if (keysRef.current.left || keysRef.current.right) {
           truncateHistoryAfter(curT);
         }
@@ -208,11 +267,10 @@ export default function App() {
         setRaceTime(curT);
         setPlayer(curPlayer);
 
-        if (curT >= SIM_END_TIME) {
+        if (curT >= curCourse.simEndTime) {
           setIsPlaying(false);
         }
       } else if (tackTriggerRef.current) {
-        // Allow queueing/triggering tack alignment feedback even when paused? Clear stale trigger
         tackTriggerRef.current = false;
       }
 
@@ -221,21 +279,23 @@ export default function App() {
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [ghostFleet, recordSnapshot, truncateHistoryAfter]);
+  }, [recordSnapshot, truncateHistoryAfter]);
 
   // Seeking & Playback Handlers
   const seekToTime = useCallback(
     (rawTarget: number) => {
-      const targetT = clamp(rawTarget, SIM_START_TIME, SIM_END_TIME);
+      const curCourse = courseRef.current;
+      const curWeather = weatherRef.current;
+      const curFleet = ghostFleetRef.current;
+
+      const targetT = clamp(rawTarget, SIM_START_TIME, curCourse.simEndTime);
       const currentT = raceTimeRef.current;
 
       if (targetT <= currentT) {
-        // Seek backward: restore nearest recorded snapshot
         const targetBucket = bucketForTime(targetT);
         let restored: PlayerBoatState | undefined = historyRef.current.get(targetBucket);
 
         if (!restored) {
-          // Find closest snapshot <= targetBucket
           let bestKey = -1;
           for (const k of historyRef.current.keys()) {
             if (k <= targetBucket && k > bestKey) {
@@ -251,13 +311,15 @@ export default function App() {
           playerRef.current = restored;
           setPlayer(restored);
         } else {
-          const fresh = createInitialPlayerState(getWindAt(targetT));
+          const fresh = createInitialPlayerState(
+            getWindAt(targetT, curWeather),
+            curCourse
+          );
           playerRef.current = fresh;
           setPlayer(fresh);
         }
         truncateHistoryAfter(targetT);
       } else {
-        // Seek forward: check if snapshot exists, otherwise simulate forward cleanly
         const targetBucket = bucketForTime(targetT);
         const existing = historyRef.current.get(targetBucket);
         if (existing) {
@@ -269,8 +331,12 @@ export default function App() {
           const stepDt = 0.25;
           while (curT < targetT - 1e-6) {
             const dt = Math.min(stepDt, targetT - curT);
-            const wind = getWindAt(curT + dt * 0.5);
-            const ghosts = getGhostStatesAt(ghostFleet, curT + dt * 0.5);
+            const wind = getWindAt(curT + dt * 0.5, curWeather);
+            const ghosts = getGhostStatesAt(
+              curFleet,
+              curT + dt * 0.5,
+              curCourse.simEndTime
+            );
             const cones = ghosts.map((g) => computeDirtyAirCone(g, wind));
             curPlayer = stepPlayerBoat(
               curPlayer,
@@ -279,7 +345,8 @@ export default function App() {
               cones,
               curT + dt,
               dt,
-              COURSE
+              curCourse,
+              curWeather
             );
             curT += dt;
             recordSnapshot(curT, curPlayer);
@@ -292,7 +359,7 @@ export default function App() {
       raceTimeRef.current = targetT;
       setRaceTime(targetT);
     },
-    [ghostFleet, recordSnapshot, truncateHistoryAfter]
+    [recordSnapshot, truncateHistoryAfter]
   );
 
   const handleSeekRelative = useCallback(
@@ -303,8 +370,10 @@ export default function App() {
   );
 
   const handleRetryStart = useCallback(() => {
-    const wind0 = getWindAt(SIM_START_TIME);
-    const fresh = createInitialPlayerState(wind0);
+    const curCourse = courseRef.current;
+    const curWeather = weatherRef.current;
+    const wind0 = getWindAt(SIM_START_TIME, curWeather);
+    const fresh = createInitialPlayerState(wind0, curCourse);
     historyRef.current.clear();
     historyRef.current.set(0, fresh);
     raceTimeRef.current = SIM_START_TIME;
@@ -319,20 +388,25 @@ export default function App() {
 
   const handleDropBesideLeader = useCallback(() => {
     const curT = raceTimeRef.current;
-    const wind = getWindAt(curT);
-    const ghosts = getGhostStatesAt(ghostFleet, curT);
-    // Find #1 ghost boat
+    const curCourse = courseRef.current;
+    const curWeather = weatherRef.current;
+    const wind = getWindAt(curT, curWeather);
+    const ghosts = getGhostStatesAt(
+      ghostFleetRef.current,
+      curT,
+      curCourse.simEndTime
+    );
     let leader = ghosts[0];
     let bestScore = -Infinity;
     for (const g of ghosts) {
-      const score = getBoatCourseScore(g, wind, COURSE);
+      const score = getBoatCourseScore(g, wind, curCourse);
       if (score > bestScore) {
         bestScore = score;
         leader = g;
       }
     }
 
-    const dropped = createDropBesideLeaderState(leader, wind, curT);
+    const dropped = createDropBesideLeaderState(leader, wind, curT, curCourse);
     truncateHistoryAfter(curT);
     historyRef.current.set(bucketForTime(curT), dropped);
     playerRef.current = dropped;
@@ -340,7 +414,58 @@ export default function App() {
     setToggles((prev) => ({ ...prev, followMyBoat: true }));
     setFollowedBoatId('player');
     setCameraResetSignal((n) => n + 1);
-  }, [ghostFleet, truncateHistoryAfter]);
+  }, [truncateHistoryAfter]);
+
+  const handleApplySetup = useCallback(
+    (params: {
+      format: CourseFormat;
+      autoScaleToWind: boolean;
+      startBiasDeg: number;
+      venue: VenueConfig;
+      weather: WeatherConfig;
+    }) => {
+      const nextCourse = buildCourse({
+        format: params.format,
+        axisDeg: params.weather.windDir,
+        startBiasDeg: params.startBiasDeg,
+        autoScaleToWind: params.autoScaleToWind,
+        windSpeedKts: params.weather.windSpeedKts,
+      });
+      const wind0 = getWindAt(SIM_START_TIME, params.weather);
+      const fresh = createInitialPlayerState(wind0, nextCourse);
+
+      setCourseFormat(params.format);
+      setAutoScaleToWind(params.autoScaleToWind);
+      setStartBiasDeg(params.startBiasDeg);
+      setVenue(params.venue);
+      setWeather(params.weather);
+
+      historyRef.current.clear();
+      historyRef.current.set(0, fresh);
+      raceTimeRef.current = SIM_START_TIME;
+      playerRef.current = fresh;
+      setRaceTime(SIM_START_TIME);
+      setPlayer(fresh);
+      setSelectedBoatId(null);
+      setFollowedBoatId('player');
+      setToggles((prev) => ({ ...prev, followMyBoat: true }));
+      setIsPlaying(true);
+      setCameraResetSignal((n) => n + 1);
+    },
+    []
+  );
+
+  const handlePlaceCourseAtLatLon = useCallback((lat: number, lon: number) => {
+    setVenue((prev) => ({
+      ...prev,
+      originLat: Math.round(lat * 100000) / 100000,
+      originLon: Math.round(lon * 100000) / 100000,
+    }));
+    setPlaceOnWaterMode(false);
+    setToggles((prev) => ({ ...prev, followMyBoat: true }));
+    setFollowedBoatId('player');
+    setCameraResetSignal((n) => n + 1);
+  }, []);
 
   const handleToggle = useCallback((key: keyof ToggleSettings) => {
     setToggles((prev) => {
@@ -383,21 +508,20 @@ export default function App() {
   }, []);
 
   // Derive current frame ghost states, trails, rankings, top 3 ghost badges, and HUD telemetry
-  const wind = getWindAt(raceTime);
-  const ghosts = getGhostStatesAt(ghostFleet, raceTime);
+  const wind = getWindAt(raceTime, weather);
+  const ghosts = getGhostStatesAt(ghostFleet, raceTime, course.simEndTime);
   const ghostTrails = ghostFleet.map((track) =>
-    getGhostTrailAt(track, raceTime, 16)
+    getGhostTrailAt(track, raceTime, 16, course.simEndTime)
   );
 
-  // Rank all 25 ghost boats + player live
   const scoredGhosts = ghosts
     .map((g) => ({
       boat: g,
-      score: getBoatCourseScore(g, wind, COURSE),
+      score: getBoatCourseScore(g, wind, course),
     }))
     .sort((a, b) => b.score - a.score);
 
-  const playerScore = getBoatCourseScore(player, wind, COURSE);
+  const playerScore = getBoatCourseScore(player, wind, course);
 
   const rankedBoats: RankedBoatEntry[] = [
     { boat: player as BoatState, score: playerScore, isPlayer: true },
@@ -426,7 +550,6 @@ export default function App() {
     y: item.boat.y,
   }));
 
-  // Overall #1 lead boat (ghost or player) for the gold leader line
   const leadBoat: BoatState = rankedBoats[0].boat;
 
   const selectedEntry = selectedBoatId
@@ -438,7 +561,7 @@ export default function App() {
     (followedBoatId !== null && followedBoatId !== 'player');
 
   const signedTwa = getSignedTwa(wind.twd, player.hdg);
-  const dtl = getDistanceToStartLine(player.x, player.y, COURSE);
+  const dtl = getDistanceToStartLine(player.x, player.y, course);
 
   const telemetry: HudTelemetry = {
     raceTime,
@@ -463,9 +586,21 @@ export default function App() {
 
   return (
     <main className="relative w-screen h-screen overflow-hidden bg-[#060b14]">
+      {/* Dark Geography Background (MapLibre GL JS, synced pixel-for-pixel with canvas camera) */}
+      <RegattaMapLayer
+        ref={mapSyncRef}
+        visible={toggles.mapLayer}
+        originLat={venue.originLat}
+        originLon={venue.originLon}
+        onMapReadyChange={setMapReady}
+        onMapStatusChange={setMapStatus}
+      />
+
       {/* Full-viewport Interactive 2D Racecourse Canvas */}
       <RegattaCanvas
+        ref={canvasControlRef}
         raceTime={raceTime}
+        course={course}
         player={player}
         ghosts={ghosts}
         ghostTrails={ghostTrails}
@@ -475,15 +610,43 @@ export default function App() {
         leadBoat={leadBoat}
         followedBoatId={followedBoatId}
         selectedBoatId={selectedBoatId}
+        originLat={venue.originLat}
+        originLon={venue.originLon}
+        mapSyncRef={mapSyncRef}
+        mapActive={toggles.mapLayer && mapReady}
+        placeOnWaterMode={placeOnWaterMode}
         cameraResetSignal={cameraResetSignal}
         onDisableFollow={handleDisableFollow}
         onStopFollowing={handleStopFollowing}
         onSelectBoat={handleSelectBoat}
+        onPlaceCourseAtLatLon={handlePlaceCourseAtLatLon}
       />
 
-      {/* Top-Left Toggles, Keyboard Hint & Collapsible Fleet Leaderboard */}
+      {/* Place Course on Water Active Banner */}
+      {placeOnWaterMode && (
+        <div className="pointer-events-none absolute top-20 left-1/2 -translate-x-1/2 z-30">
+          <div className="pointer-events-auto flex items-center gap-3 px-4 py-2 rounded-full bg-amber-400/95 text-slate-950 font-semibold text-xs shadow-2xl border border-amber-200">
+            <MapPin className="w-4 h-4 shrink-0" />
+            <span>Click anywhere on the map to place the racecourse on water</span>
+            <button
+              type="button"
+              onClick={() => setPlaceOnWaterMode(false)}
+              className="p-0.5 rounded-full hover:bg-amber-500/40 cursor-pointer"
+              aria-label="Cancel place course on water"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Top-Left Toggles, Course & Weather Trigger, & Collapsible Fleet Leaderboard */}
       <div className="pointer-events-none absolute top-4 left-4 z-20 flex flex-col items-start gap-2.5">
-        <TopLeftToggles toggles={toggles} onToggle={handleToggle} />
+        <TopLeftToggles
+          toggles={toggles}
+          onToggle={handleToggle}
+          onOpenCourseWeather={() => setIsSetupOpen(true)}
+        />
         <LeaderboardDrawer
           entries={rankedBoats}
           playerRank={playerRank}
@@ -498,6 +661,7 @@ export default function App() {
       <div className="pointer-events-none absolute top-4 right-4 z-20">
         <VakarosHud
           telemetry={telemetry}
+          course={course}
           onRetryStart={handleRetryStart}
           onDropBesideLeader={handleDropBesideLeader}
         />
@@ -530,10 +694,50 @@ export default function App() {
         </div>
       )}
 
+      {/* Bottom-Right Zoom & Fit Coast Controls (+ subtle tile error notice if offline) */}
+      <div className="pointer-events-none absolute bottom-[84px] right-4 z-20 flex flex-col items-end gap-1.5">
+        {toggles.mapLayer && mapStatus === 'error' && (
+          <div className="px-2.5 py-1 rounded-lg bg-amber-950/85 border border-amber-500/50 text-[10px] font-mono text-amber-200 backdrop-blur-md">
+            Map tiles unavailable offline
+          </div>
+        )}
+        <div className="pointer-events-auto flex items-center gap-1 p-1 rounded-xl bg-slate-900/85 border border-slate-700/70 backdrop-blur-md shadow-xl">
+          <button
+            type="button"
+            onClick={() => canvasControlRef.current?.zoomOut()}
+            title="Zoom out"
+            aria-label="Zoom out"
+            className="p-1.5 rounded-lg text-slate-300 hover:text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer"
+          >
+            <Minus className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => canvasControlRef.current?.zoomIn()}
+            title="Zoom in"
+            aria-label="Zoom in"
+            className="p-1.5 rounded-lg text-slate-300 hover:text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+          </button>
+          <div className="w-px h-4 bg-slate-700/80" />
+          <button
+            type="button"
+            onClick={() => canvasControlRef.current?.fitCoast()}
+            title="Zoom out to view full coastline & bay"
+            className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-sky-300 hover:text-sky-200 hover:bg-sky-500/15 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Maximize2 className="w-3 h-3" />
+            <span>Fit Coast</span>
+          </button>
+        </div>
+      </div>
+
       {/* Bottom Playback Bar */}
       <div className="pointer-events-none absolute bottom-4 inset-x-4 z-20 flex justify-center">
         <PlaybackBar
           raceTime={raceTime}
+          simEndTime={course.simEndTime}
           isPlaying={isPlaying}
           speedMultiplier={speedMultiplier}
           onTogglePlay={() => setIsPlaying((p) => !p)}
@@ -542,6 +746,19 @@ export default function App() {
           onChangeSpeed={setSpeedMultiplier}
         />
       </div>
+
+      {/* Course, Weather & Venue Setup Modal */}
+      <CourseWeatherDrawer
+        isOpen={isSetupOpen}
+        onClose={() => setIsSetupOpen(false)}
+        activeFormat={courseFormat}
+        autoScaleToWind={autoScaleToWind}
+        startBiasDeg={startBiasDeg}
+        venue={venue}
+        weather={weather}
+        onApplySetup={handleApplySetup}
+        onEnterPlaceOnWater={() => setPlaceOnWaterMode(true)}
+      />
     </main>
   );
 }

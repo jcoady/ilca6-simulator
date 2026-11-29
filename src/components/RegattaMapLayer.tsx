@@ -1,0 +1,280 @@
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from 'react';
+import { Map as MapLibreMap, setWorkerUrl } from 'maplibre-gl';
+import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
+import 'maplibre-gl/dist/maplibre-gl.css';
+import {
+  canvasZoomToMapLibreZoom,
+  clamp,
+  metersToLatLon,
+} from '../sim/math';
+
+// Configure Vite ESM worker URL so MapLibre vector tile decoding works reliably in dev & prod
+setWorkerUrl(maplibreWorkerUrl);
+
+const PRIMARY_STYLE_URL = 'https://tiles.openfreemap.org/styles/dark';
+const FALLBACK_STYLE_URL = 'https://tiles.openfreemap.org/styles/fiord';
+
+export interface RegattaMapHandle {
+  syncCamera: (
+    camX: number,
+    camY: number,
+    camZoom: number,
+    originLat: number,
+    originLon: number
+  ) => void;
+}
+
+interface RegattaMapLayerProps {
+  visible: boolean;
+  originLat: number;
+  originLon: number;
+  onMapReadyChange?: (ready: boolean) => void;
+  onMapStatusChange?: (status: 'loading' | 'ready' | 'error') => void;
+}
+
+function tuneRaceSenseStyle(map: MapLibreMap) {
+  try {
+    const style = map.getStyle();
+    if (!style?.layers) return;
+
+    for (const layer of style.layers) {
+      // Hide noisy street, POI, place, and label symbols so boats and marks stay crisp
+      if (layer.type === 'symbol') {
+        map.setLayoutProperty(layer.id, 'visibility', 'none');
+        continue;
+      }
+
+      const idLower = layer.id.toLowerCase();
+      if (layer.type === 'background') {
+        // In OpenFreeMap styles, background renders land behind water polygons
+        map.setPaintProperty(layer.id, 'background-color', '#1e293b');
+      } else if (layer.type === 'fill' && idLower.includes('water')) {
+        map.setPaintProperty(layer.id, 'fill-color', '#060b14');
+      } else if (layer.type === 'fill' && idLower.includes('building')) {
+        map.setPaintProperty(layer.id, 'fill-color', '#334155');
+        map.setPaintProperty(layer.id, 'fill-opacity', 0.8);
+      } else if (
+        layer.type === 'fill' &&
+        (idLower.includes('land') ||
+          idLower.includes('earth') ||
+          idLower.includes('park') ||
+          idLower.includes('wood') ||
+          idLower.includes('residential') ||
+          idLower.includes('pier') ||
+          idLower.includes('aeroway'))
+      ) {
+        map.setPaintProperty(
+          layer.id,
+          'fill-color',
+          idLower.includes('pier') ? '#334155' : '#243247'
+        );
+      } else if (layer.type === 'line' && idLower.includes('waterway')) {
+        map.setPaintProperty(layer.id, 'line-color', '#0b1526');
+      } else if (
+        layer.type === 'line' &&
+        (idLower.includes('road') ||
+          idLower.includes('highway') ||
+          idLower.includes('street') ||
+          idLower.includes('rail') ||
+          idLower.includes('pier') ||
+          idLower.includes('aeroway') ||
+          idLower.includes('bridge'))
+      ) {
+        map.setPaintProperty(layer.id, 'line-color', '#334155');
+        map.setPaintProperty(layer.id, 'line-opacity', 0.6);
+      } else if (layer.type === 'line' && idLower.includes('boundary')) {
+        map.setPaintProperty(layer.id, 'line-color', '#334155');
+        map.setPaintProperty(layer.id, 'line-opacity', 0.35);
+      }
+    }
+  } catch (err) {
+    console.warn('[RegattaMapLayer] Style restyle warning:', err);
+  }
+}
+
+export const RegattaMapLayer = forwardRef<RegattaMapHandle, RegattaMapLayerProps>(
+  ({ visible, originLat, originLon, onMapReadyChange, onMapStatusChange }, ref) => {
+    const containerRef = useRef<HTMLDivElement | null>(null);
+    const mapRef = useRef<MapLibreMap | null>(null);
+    const styleLoadedRef = useRef<boolean>(false);
+    const fallbackTriedRef = useRef<boolean>(false);
+    const lastCameraRef = useRef<{
+      camX: number;
+      camY: number;
+      camZoom: number;
+      originLat: number;
+      originLon: number;
+    }>({
+      camX: 0,
+      camY: 120,
+      camZoom: 1.45,
+      originLat,
+      originLon,
+    });
+
+    const [mapInitialized, setMapInitialized] = useState<boolean>(false);
+    const [offlineFailed, setOfflineFailed] = useState<boolean>(false);
+
+    useEffect(() => {
+      onMapReadyChange?.(visible && mapInitialized && !offlineFailed);
+    }, [visible, mapInitialized, offlineFailed, onMapReadyChange]);
+
+    useEffect(() => {
+      const map = mapRef.current;
+      if (visible && map) {
+        requestAnimationFrame(() => map.resize());
+      }
+    }, [visible]);
+
+    useEffect(() => {
+      const container = containerRef.current;
+      if (!container) return;
+
+      fallbackTriedRef.current = false;
+      styleLoadedRef.current = false;
+      setOfflineFailed(false);
+      setMapInitialized(false);
+      onMapStatusChange?.('loading');
+
+      let map: MapLibreMap;
+      try {
+        map = new MapLibreMap({
+          container,
+          style: PRIMARY_STYLE_URL,
+          center: [originLon, originLat],
+          zoom: clamp(canvasZoomToMapLibreZoom(1.45, originLat), 4, 22),
+          minZoom: 4,
+          maxZoom: 22,
+          interactive: false,
+          attributionControl: false,
+          trackResize: true,
+        });
+      } catch (err) {
+        console.warn('[RegattaMapLayer] Failed to initialize MapLibre GL:', err);
+        setOfflineFailed(true);
+        onMapStatusChange?.('error');
+        return;
+      }
+
+      mapRef.current = map;
+      setMapInitialized(true);
+
+      const syncLastCamera = () => {
+        const last = lastCameraRef.current;
+        const { lat, lon } = metersToLatLon(
+          last.camX,
+          last.camY,
+          last.originLat,
+          last.originLon
+        );
+        const mapZoom = clamp(
+          canvasZoomToMapLibreZoom(last.camZoom, last.originLat),
+          4,
+          22
+        );
+        try {
+          map.jumpTo({
+            center: [lon, lat],
+            zoom: mapZoom,
+          });
+        } catch {
+          // Ignore jumpTo before style initialization completes
+        }
+      };
+
+      const handleResize = () => {
+        map.resize();
+        syncLastCamera();
+      };
+
+      requestAnimationFrame(() => {
+        map.resize();
+        syncLastCamera();
+      });
+      window.addEventListener('resize', handleResize);
+
+      map.on('style.load', () => {
+        styleLoadedRef.current = true;
+        tuneRaceSenseStyle(map);
+        setOfflineFailed(false);
+        onMapStatusChange?.('ready');
+        syncLastCamera();
+      });
+
+      map.on('error', (evt) => {
+        const msg = evt?.error?.message ?? 'MapLibre tile/style error';
+        if (!styleLoadedRef.current) {
+          console.warn('[RegattaMapLayer] Primary style error, trying fallback:', msg);
+          if (!fallbackTriedRef.current) {
+            fallbackTriedRef.current = true;
+            try {
+              map.setStyle(FALLBACK_STYLE_URL);
+            } catch (fallbackErr) {
+              console.warn('[RegattaMapLayer] Fallback style error:', fallbackErr);
+              setOfflineFailed(true);
+              onMapStatusChange?.('error');
+            }
+          } else {
+            console.warn('[RegattaMapLayer] Both primary and fallback styles failed:', msg);
+            setOfflineFailed(true);
+            onMapStatusChange?.('error');
+          }
+        } else {
+          // Transient tile errors shouldn't blank the entire map
+          console.warn('[RegattaMapLayer] Tile warning:', msg);
+        }
+      });
+
+      return () => {
+        window.removeEventListener('resize', handleResize);
+        mapRef.current = null;
+        setMapInitialized(false);
+        map.remove();
+      };
+      // Initialize once on mount; camera sync handles all origin/pan/zoom updates via jumpTo
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    useImperativeHandle(ref, () => ({
+      syncCamera(camX, camY, camZoom, lat0, lon0) {
+        lastCameraRef.current = {
+          camX,
+          camY,
+          camZoom,
+          originLat: lat0,
+          originLon: lon0,
+        };
+        const map = mapRef.current;
+        if (!map) return;
+        const { lat, lon } = metersToLatLon(camX, camY, lat0, lon0);
+        const mapZoom = clamp(canvasZoomToMapLibreZoom(camZoom, lat0), 4, 22);
+        try {
+          map.jumpTo({
+            center: [lon, lat],
+            zoom: mapZoom,
+          });
+        } catch {
+          // Ignore jumpTo before style initialization completes
+        }
+      },
+    }));
+
+    return (
+      <div
+        ref={containerRef}
+        aria-hidden="true"
+        className={`pointer-events-none fixed inset-0 w-full h-full z-0 bg-[#060b14] transition-opacity duration-200 ${
+          visible && !offlineFailed ? 'opacity-100' : 'opacity-0'
+        }`}
+      />
+    );
+  }
+);
+
+RegattaMapLayer.displayName = 'RegattaMapLayer';

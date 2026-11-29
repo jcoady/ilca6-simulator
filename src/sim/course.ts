@@ -1,21 +1,254 @@
-import { BoatState, CourseConfig, Point2D, WindState } from '../types/regatta';
-import { degToRad, dist2D } from './math';
+import {
+  BoatState,
+  CourseConfig,
+  CourseFormat,
+  CourseStep,
+  FinishDirection,
+  Point2D,
+  WindState,
+} from '../types/regatta';
+import { clamp, courseToWorld, degToRad, dist2D, worldToCourse } from './math';
 
-export const COURSE: CourseConfig = {
-  pinEnd: { x: -95, y: 0 },
-  rcBoat: { x: 95, y: 0 },
-  mark1: { x: 0, y: 470 },
-  offsetMark: { x: -58, y: 462 },
-  gateLeft: { x: -34, y: 48 },
-  gateRight: { x: 34, y: 48 },
-  finishPin: { x: 64, y: 470 },
-  markZoneRadius: 15, // Yellow drift/zone circle around marks/pin/RC boat
-};
+export interface BuildCourseOptions {
+  format?: CourseFormat;
+  axisDeg?: number;
+  startBiasDeg?: number;
+  autoScaleToWind?: boolean;
+  windSpeedKts?: number;
+}
+
+export function buildCourse(options: BuildCourseOptions = {}): CourseConfig {
+  const format: CourseFormat = options.format ?? 'W2';
+  const axisDeg = options.axisDeg ?? 0;
+  const startBiasDeg = clamp(options.startBiasDeg ?? 0, -10, 10);
+  const autoScaleToWind = options.autoScaleToWind ?? false;
+  const windSpeedKts = options.windSpeedKts ?? 11.0;
+
+  const baseBeat = format === 'LA28_SPRINT' ? 420 : 470;
+  const scale = autoScaleToWind
+    ? clamp(1 + (windSpeedKts - 11) * 0.035, 0.74, 1.32)
+    : 1.0;
+  const beatLength = Math.round(baseBeat * scale);
+  const lineLength = format === 'LA28_SPRINT' ? 85 : 190;
+
+  // Start line tilted by startBiasDeg (- = Pin favored, + = Boat favored)
+  const halfLine = lineLength * 0.5;
+  const bRad = degToRad(startBiasDeg);
+  const pinLocal: Point2D = {
+    x: -halfLine * Math.cos(bRad),
+    y: -halfLine * Math.sin(bRad),
+  };
+  const rcLocal: Point2D = {
+    x: halfLine * Math.cos(bRad),
+    y: halfLine * Math.sin(bRad),
+  };
+
+  const toW = (p: Point2D): Point2D => courseToWorld(p.x, p.y, axisDeg);
+
+  const mark1Local: Point2D = { x: 0, y: beatLength };
+  const mark1 = toW(mark1Local);
+
+  let offsetMark: Point2D | null = null;
+  let mark2: Point2D | null = null;
+  let wingMark: Point2D | null = null;
+  let gateLeft: Point2D | null = null;
+  let gateRight: Point2D | null = null;
+  let finishA: Point2D;
+  let finishB: Point2D;
+  let finishDir: FinishDirection;
+  let simEndTime = 780;
+  const steps: CourseStep[] = [];
+
+  if (format === 'LA28_SPRINT') {
+    const offLocal: Point2D = { x: -48, y: beatLength - 8 };
+    const gLLocal: Point2D = { x: -28, y: 42 };
+    const gRLocal: Point2D = { x: 28, y: 42 };
+    const finALocal: Point2D = { x: 86, y: 18 };
+    const finBLocal: Point2D = { x: 86, y: -26 };
+
+    offsetMark = toW(offLocal);
+    gateLeft = toW(gLLocal);
+    gateRight = toW(gRLocal);
+    finishA = toW(finALocal);
+    finishB = toW(finBLocal);
+    finishDir = 'REACH_EAST';
+    simEndTime = 900;
+
+    steps.push(
+      { kind: 'UPWIND_MARK', label: 'Beat 1 · Mark 1', target: mark1 },
+      { kind: 'OFFSET_MARK', label: 'Offset 1', target: offsetMark },
+      { kind: 'GATE', label: 'Run 1 · Gate', gateLeft, gateRight },
+      { kind: 'UPWIND_MARK', label: 'Beat 2 · Mark 1', target: mark1 },
+      { kind: 'OFFSET_MARK', label: 'Offset 2', target: offsetMark },
+      { kind: 'GATE', label: 'Run 2 · Gate', gateLeft, gateRight },
+      { kind: 'FINISH_LINE', label: 'Short Reach Finish', finishA, finishB, finishDir }
+    );
+  } else if (format === 'LA2' || format === 'LA3') {
+    const offLocal: Point2D = { x: -58, y: beatLength - 8 };
+    const gLLocal: Point2D = { x: -34, y: 62 };
+    const gRLocal: Point2D = { x: 34, y: 62 };
+    const finALocal: Point2D = { x: -46, y: 14 };
+    const finBLocal: Point2D = { x: 46, y: 14 };
+
+    offsetMark = toW(offLocal);
+    gateLeft = toW(gLLocal);
+    gateRight = toW(gRLocal);
+    finishA = toW(finALocal);
+    finishB = toW(finBLocal);
+    finishDir = 'DOWNWIND';
+    simEndTime = format === 'LA3' ? 1320 : 960;
+
+    const beats = format === 'LA3' ? 3 : 2;
+    for (let b = 1; b <= beats; b++) {
+      steps.push(
+        { kind: 'UPWIND_MARK', label: `Beat ${b} · Mark 1`, target: mark1 },
+        { kind: 'OFFSET_MARK', label: `Offset ${b}`, target: offsetMark }
+      );
+      if (b < beats) {
+        steps.push({ kind: 'GATE', label: `Run ${b} · Gate`, gateLeft, gateRight });
+      } else {
+        steps.push({
+          kind: 'FINISH_LINE',
+          label: `Run ${b} · Leeward Finish`,
+          finishA,
+          finishB,
+          finishDir,
+        });
+      }
+    }
+  } else if (format === 'I2' || format === 'O2') {
+    const isOuter = format === 'O2';
+    const m2X = -Math.round(beatLength * (isOuter ? 0.66 : 0.56));
+    const m2Y = Math.round(beatLength * (isOuter ? 0.78 : 0.74));
+    const m2Local: Point2D = { x: m2X, y: m2Y };
+    const gLLocal: Point2D = { x: m2X - 32, y: 55 };
+    const gRLocal: Point2D = { x: m2X + 32, y: 55 };
+    const finX = m2X + (isOuter ? 128 : 116);
+    const finALocal: Point2D = { x: finX, y: 24 };
+    const finBLocal: Point2D = { x: finX, y: -24 };
+
+    mark2 = toW(m2Local);
+    gateLeft = toW(gLLocal);
+    gateRight = toW(gRLocal);
+    finishA = toW(finALocal);
+    finishB = toW(finBLocal);
+    finishDir = 'REACH_EAST';
+    simEndTime = isOuter ? 1080 : 780;
+
+    steps.push(
+      { kind: 'UPWIND_MARK', label: 'Beat · Mark 1', target: mark1 },
+      { kind: 'REACH_MARK', label: 'Reach · Mark 2', target: mark2 },
+      { kind: 'GATE', label: 'Run · Gate', gateLeft, gateRight }
+    );
+    if (isOuter) {
+      steps.push(
+        { kind: 'UPWIND_MARK', label: 'Outer Beat · Mark 2', target: mark2 },
+        { kind: 'GATE', label: 'Outer Run · Gate', gateLeft, gateRight }
+      );
+    }
+    steps.push({
+      kind: 'FINISH_LINE',
+      label: 'Reach Finish',
+      finishA,
+      finishB,
+      finishDir,
+    });
+  } else if (format === 'T2') {
+    const wingLocal: Point2D = {
+      x: -Math.round(beatLength * 0.48),
+      y: Math.round(beatLength * 0.50),
+    };
+    const gLLocal: Point2D = { x: -34, y: 62 };
+    const gRLocal: Point2D = { x: 34, y: 62 };
+    const finALocal: Point2D = { x: -46, y: 14 };
+    const finBLocal: Point2D = { x: 46, y: 14 };
+
+    wingMark = toW(wingLocal);
+    gateLeft = toW(gLLocal);
+    gateRight = toW(gRLocal);
+    finishA = toW(finALocal);
+    finishB = toW(finBLocal);
+    finishDir = 'DOWNWIND';
+    simEndTime = 960;
+
+    steps.push(
+      { kind: 'UPWIND_MARK', label: 'Beat 1 · Mark 1', target: mark1 },
+      { kind: 'REACH_MARK', label: 'Reach · Wing Mark', target: wingMark },
+      { kind: 'GATE', label: 'Reach · Gate', gateLeft, gateRight },
+      { kind: 'UPWIND_MARK', label: 'Beat 2 · Mark 1', target: mark1 },
+      { kind: 'FINISH_LINE', label: 'Run · Finish', finishA, finishB, finishDir }
+    );
+  } else {
+    // Default W2 Windward Finish
+    const offLocal: Point2D = { x: -58, y: beatLength - 8 };
+    const gLLocal: Point2D = { x: -34, y: 48 };
+    const gRLocal: Point2D = { x: 34, y: 48 };
+    const finBLocal: Point2D = { x: 64, y: beatLength };
+
+    offsetMark = toW(offLocal);
+    gateLeft = toW(gLLocal);
+    gateRight = toW(gRLocal);
+    finishA = mark1;
+    finishB = toW(finBLocal);
+    finishDir = 'UPWIND';
+    simEndTime = 780;
+
+    steps.push(
+      { kind: 'UPWIND_MARK', label: 'Leg 1 · Upwind', target: mark1 },
+      { kind: 'OFFSET_MARK', label: 'Offset Reach', target: offsetMark },
+      { kind: 'GATE', label: 'Leg 2 · Downwind', gateLeft, gateRight },
+      {
+        kind: 'FINISH_LINE',
+        label: 'Leg 3 · Finish Beat',
+        finishA,
+        finishB,
+        finishDir,
+      }
+    );
+  }
+
+  return {
+    format,
+    axisDeg,
+    beatLength,
+    lineLength,
+    startBiasDeg,
+    autoScaleToWind,
+    simEndTime,
+    pinEnd: toW(pinLocal),
+    rcBoat: toW(rcLocal),
+    mark1,
+    offsetMark,
+    mark2,
+    wingMark,
+    gateLeft,
+    gateRight,
+    finishPin: finishB,
+    finishA,
+    finishB,
+    finishDir,
+    markZoneRadius: 15,
+    steps,
+  };
+}
+
+export const COURSE: CourseConfig = buildCourse({
+  format: 'W2',
+  axisDeg: 0,
+  startBiasDeg: 0,
+  autoScaleToWind: false,
+  windSpeedKts: 11.0,
+});
 
 /**
  * Signed perpendicular distance to the start line (+ = behind line / pre-start side, - = OCS / course side)
+ * plus normalized projection along the line [0 = Pin, 1 = RC].
  */
-export function getDistanceToStartLine(x: number, y: number, course: CourseConfig = COURSE): number {
+export function getStartLineProjection(
+  x: number,
+  y: number,
+  course: CourseConfig = COURSE
+): { dtl: number; alongFrac: number; lineLen: number } {
   const ax = course.pinEnd.x;
   const ay = course.pinEnd.y;
   const bx = course.rcBoat.x;
@@ -23,98 +256,162 @@ export function getDistanceToStartLine(x: number, y: number, course: CourseConfi
   const dx = bx - ax;
   const dy = by - ay;
   const len = Math.hypot(dx, dy);
-  if (len === 0) return -y;
+  if (len === 0) return { dtl: -y, alongFrac: 0.5, lineLen: 0 };
 
-  // Normal pointing toward pre-start side (-y when pin is left and RC is right)
-  // Cross product (b-a) x (p-a): when p is at (0, -20), (190,0) x (95,-20) = -3800
-  // So -cross / len gives +20 when behind line (y < 0) and -20 when ahead of line (y > 0)
   const cross = dx * (y - ay) - dy * (x - ax);
-  return -cross / len;
+  const dot = (x - ax) * dx + (y - ay) * dy;
+  return {
+    dtl: -cross / len,
+    alongFrac: dot / (len * len),
+    lineLen: len,
+  };
+}
+
+export function getDistanceToStartLine(
+  x: number,
+  y: number,
+  course: CourseConfig = COURSE
+): number {
+  return getStartLineProjection(x, y, course).dtl;
 }
 
 /**
- * Computes a monotonic course progress score for ranking all 26 boats accurately.
- * Aligns upwind/downwind progress with the wind-axis ladder so #1 matches the lead boat on the ladder.
+ * Computes a monotonic course progress score for ranking all boats accurately across any format & axis.
  */
-export function getBoatCourseScore(boat: BoatState, wind: WindState, course: CourseConfig = COURSE): number {
-  if (boat.leg === 5) {
-    // Finished: earlier finish time ranks higher
+export function getBoatCourseScore(
+  boat: BoatState,
+  wind: WindState,
+  course: CourseConfig = COURSE
+): number {
+  const finishLeg = course.steps.length + 1;
+  if (boat.leg >= finishLeg) {
     return 100000 - (boat.finishedAt ?? 9999);
   }
 
-  // Wind unit vector pointing UPWIND (into the wind)
-  const twdRad = degToRad(wind.twd);
-  const wx = Math.sin(twdRad);
-  const wy = Math.cos(twdRad);
-
   if (boat.leg === 0) {
-    // Pre-start or unstarted
     const dtl = getDistanceToStartLine(boat.x, boat.y, course);
     if (boat.isOcs) {
-      // OCS penalty ranks behind clean starters
       return -2000 - Math.abs(dtl);
     }
     return -dtl;
   }
 
-  if (boat.leg === 1) {
-    // Upwind 1 to Mark 1
+  const step = course.steps[boat.leg - 1];
+  if (!step) return 0;
+
+  const twdRad = degToRad(wind.twd);
+  const wx = Math.sin(twdRad);
+  const wy = Math.cos(twdRad);
+  const baseScore = boat.leg * 2000;
+
+  if (step.kind === 'UPWIND_MARK' && step.target) {
     const windProj = boat.x * wx + boat.y * wy;
-    const distM1 = dist2D(boat.x, boat.y, course.mark1.x, course.mark1.y);
-    return 1000 + windProj * 0.72 + (520 - distM1) * 0.28;
+    const distTgt = dist2D(boat.x, boat.y, step.target.x, step.target.y);
+    return baseScore + windProj * 0.7 + (course.beatLength + 120 - distTgt) * 0.3;
   }
 
-  if (boat.leg === 2) {
-    // Offset leg from Mark 1 to Offset Mark
-    const distOff = dist2D(boat.x, boat.y, course.offsetMark.x, course.offsetMark.y);
-    return 2200 + (100 - distOff);
+  if (step.kind === 'OFFSET_MARK' && step.target) {
+    const distOff = dist2D(boat.x, boat.y, step.target.x, step.target.y);
+    return baseScore + (400 - distOff);
   }
 
-  if (boat.leg === 3) {
-    // Downwind leg from Offset Mark to Leeward Gate
-    const gateTarget: Point2D =
-      boat.gateChoice === 'L' ? course.gateLeft : course.gateRight;
+  if (step.kind === 'REACH_MARK' && step.target) {
+    const distReach = dist2D(boat.x, boat.y, step.target.x, step.target.y);
+    return baseScore + (800 - distReach);
+  }
+
+  if (step.kind === 'GATE' && step.gateLeft && step.gateRight) {
+    const gateTarget = boat.gateChoice === 'L' ? step.gateLeft : step.gateRight;
     const distGate = dist2D(boat.x, boat.y, gateTarget.x, gateTarget.y);
     const windDownProj = -(boat.x * wx + boat.y * wy);
-    return 3000 + (480 + windDownProj) * 0.72 + (500 - distGate) * 0.28;
+    return (
+      baseScore +
+      (course.beatLength + windDownProj) * 0.65 +
+      (course.beatLength + 100 - distGate) * 0.35
+    );
   }
 
-  // Leg 4: Upwind 2 to Mark 1 Finish
-  const windProj = boat.x * wx + boat.y * wy;
-  const finishCenterX = (course.mark1.x + course.finishPin.x) * 0.5;
-  const finishCenterY = (course.mark1.y + course.finishPin.y) * 0.5;
-  const distFinish = dist2D(boat.x, boat.y, finishCenterX, finishCenterY);
-  return 5000 + windProj * 0.72 + (520 - distFinish) * 0.28;
+  if (step.kind === 'FINISH_LINE' && step.finishA && step.finishB) {
+    const finCenterX = (step.finishA.x + step.finishB.x) * 0.5;
+    const finCenterY = (step.finishA.y + step.finishB.y) * 0.5;
+    const distFin = dist2D(boat.x, boat.y, finCenterX, finCenterY);
+    if (step.finishDir === 'UPWIND') {
+      const windProj = boat.x * wx + boat.y * wy;
+      return baseScore + windProj * 0.7 + (course.beatLength + 120 - distFin) * 0.3;
+    }
+    if (step.finishDir === 'DOWNWIND') {
+      const windDownProj = -(boat.x * wx + boat.y * wy);
+      return baseScore + (course.beatLength + windDownProj) * 0.65 + (course.beatLength + 100 - distFin) * 0.35;
+    }
+    return baseScore + (500 - distFin);
+  }
+
+  return baseScore;
 }
 
 /**
- * Checks whether a boat crossed the Mark 1 -> Finish Pin line segment from the course side (south -> north).
+ * Checks whether a boat crossed the active finish line segment in the expected course direction.
+ * Evaluates in course-local frame so any course orientation (axisDeg) works identically.
  */
 export function hasCrossedFinishLine(
   prevX: number,
   prevY: number,
   nextX: number,
   nextY: number,
-  course: CourseConfig = COURSE
+  course: CourseConfig = COURSE,
+  finishA: Point2D = course.finishA,
+  finishB: Point2D = course.finishB,
+  finishDir: FinishDirection = course.finishDir
 ): boolean {
-  const fy = course.mark1.y;
-  if (prevY < fy && nextY >= fy) {
-    const dy = nextY - prevY;
-    if (dy <= 0) return false;
-    const t = (fy - prevY) / dy;
-    const crossX = prevX + (nextX - prevX) * t;
-    const minX = Math.min(course.mark1.x, course.finishPin.x);
-    const maxX = Math.max(course.mark1.x, course.finishPin.x);
-    return crossX >= minX && crossX <= maxX;
+  const p0 = worldToCourse(prevX, prevY, course.axisDeg);
+  const p1 = worldToCourse(nextX, nextY, course.axisDeg);
+  const a = worldToCourse(finishA.x, finishA.y, course.axisDeg);
+  const b = worldToCourse(finishB.x, finishB.y, course.axisDeg);
+
+  if (finishDir === 'UPWIND') {
+    const fy = (a.y + b.y) * 0.5;
+    if (p0.y < fy && p1.y >= fy) {
+      const dy = p1.y - p0.y;
+      if (dy <= 0) return false;
+      const t = (fy - p0.y) / dy;
+      const crossX = p0.x + (p1.x - p0.x) * t;
+      const minX = Math.min(a.x, b.x) - 1.5;
+      const maxX = Math.max(a.x, b.x) + 1.5;
+      return crossX >= minX && crossX <= maxX;
+    }
+    return false;
+  }
+
+  if (finishDir === 'DOWNWIND') {
+    const fy = (a.y + b.y) * 0.5;
+    if (p0.y > fy && p1.y <= fy) {
+      const dy = p1.y - p0.y;
+      if (dy >= 0) return false;
+      const t = (fy - p0.y) / dy;
+      const crossX = p0.x + (p1.x - p0.x) * t;
+      const minX = Math.min(a.x, b.x) - 1.5;
+      const maxX = Math.max(a.x, b.x) + 1.5;
+      return crossX >= minX && crossX <= maxX;
+    }
+    return false;
+  }
+
+  // REACH_EAST: cross vertical line x = fx moving left->right (+cx)
+  const fx = (a.x + b.x) * 0.5;
+  if (p0.x < fx && p1.x >= fx) {
+    const dx = p1.x - p0.x;
+    if (dx <= 0) return false;
+    const t = (fx - p0.x) / dx;
+    const crossY = p0.y + (p1.y - p0.y) * t;
+    const minY = Math.min(a.y, b.y) - 1.5;
+    const maxY = Math.max(a.y, b.y) + 1.5;
+    return crossY >= minY && crossY <= maxY;
   }
   return false;
 }
 
 /**
  * Computes a smooth tangential heading around a mark buoy at `clearanceRadius` (~5-8m).
- * direction:
- *   'PORT'      = leave mark on port (left) -> counter-clockwise orbit
- *   'STARBOARD' = leave mark on starboard (right) -> clockwise orbit
  */
 export function computeTangentialRoundingHeading(
   bx: number,
@@ -134,13 +431,10 @@ export function computeTangentialRoundingHeading(
   const ux = dx / d;
   const uy = dy / d;
 
-  // Unit tangent vector around mark in desired rounding direction
-  // Compass coords (+X East, +Y North): CCW (PORT) = (-uy, ux), CW (STARBOARD) = (uy, -ux)
   const txDir = direction === 'PORT' ? -uy : uy;
   const tyDir = direction === 'PORT' ? ux : -ux;
 
   if (d > clearanceRadius * 1.45) {
-    // Exact geometric tangent point on the clearance circle from boat position
     const ratio = Math.min(0.99, clearanceRadius / d);
     const cosA = ratio;
     const sinA = Math.sqrt(1 - ratio * ratio);
@@ -154,11 +448,9 @@ export function computeTangentialRoundingHeading(
     return ((deg % 360) + 360) % 360;
   }
 
-  // Orbit along the clearance circle with gentle radial correction toward clearanceRadius
   const radErr = Math.max(-0.7, Math.min(0.7, (d - clearanceRadius) / clearanceRadius));
   const steerX = txDir - ux * radErr * 0.85;
   const steerY = tyDir - uy * radErr * 0.85;
   const deg = (Math.atan2(steerX, steerY) * 180) / Math.PI;
   return ((deg % 360) + 360) % 360;
 }
-

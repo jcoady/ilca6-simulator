@@ -1,15 +1,25 @@
 import React from 'react';
-import { Crosshair, Wind, AlertTriangle, Compass, Crown } from 'lucide-react';
+import {
+  Crosshair,
+  Wind,
+  AlertTriangle,
+  Compass,
+  Crown,
+  Map as MapIcon,
+  Sliders,
+} from 'lucide-react';
 import { ToggleSettings } from '../types/regatta';
 
 interface TopLeftTogglesProps {
   toggles: ToggleSettings;
   onToggle: (key: keyof ToggleSettings) => void;
+  onOpenCourseWeather: () => void;
 }
 
 export const TopLeftToggles: React.FC<TopLeftTogglesProps> = ({
   toggles,
   onToggle,
+  onOpenCourseWeather,
 }) => {
   const items: {
     key: keyof ToggleSettings;
@@ -43,6 +53,11 @@ export const TopLeftToggles: React.FC<TopLeftTogglesProps> = ({
       icon: <Crown className="w-3.5 h-3.5" />,
       accent: 'amber',
     },
+    {
+      key: 'mapLayer',
+      label: 'Map Layer',
+      icon: <MapIcon className="w-3.5 h-3.5" />,
+    },
   ];
 
   return (
@@ -71,6 +86,17 @@ export const TopLeftToggles: React.FC<TopLeftTogglesProps> = ({
             </button>
           );
         })}
+
+        <div className="w-px h-5 bg-slate-700/70 mx-0.5 hidden sm:block" />
+
+        <button
+          type="button"
+          onClick={onOpenCourseWeather}
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap shrink-0 bg-emerald-500/15 text-emerald-300 border border-emerald-400/45 hover:bg-emerald-500/25 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 cursor-pointer"
+        >
+          <Sliders className="w-3.5 h-3.5" />
+          <span>Course & Weather</span>
+        </button>
       </div>
 
       <div className="px-2 flex flex-wrap items-center gap-2 text-[11px] text-slate-400/90 font-medium tracking-wide">

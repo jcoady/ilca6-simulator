@@ -1,7 +1,36 @@
-export type RaceLeg = 0 | 1 | 2 | 3 | 4 | 5;
-// 0 = Pre-start, 1 = Upwind 1 (to M1), 2 = Offset (M1 to Offset), 3 = Downwind (to Gate), 4 = Upwind 2 (to M1 Finish), 5 = Finished
+export type RaceLeg = number;
+// 0 = Pre-start, 1..N = Active course steps in CourseConfig.steps, N+1 = Finished
 
 export type TackSide = 'STBD' | 'PORT';
+
+export type CourseFormat =
+  | 'LA28_SPRINT'
+  | 'LA2'
+  | 'LA3'
+  | 'W2'
+  | 'I2'
+  | 'O2'
+  | 'T2';
+
+export type CourseStepKind =
+  | 'UPWIND_MARK'
+  | 'OFFSET_MARK'
+  | 'REACH_MARK'
+  | 'GATE'
+  | 'FINISH_LINE';
+
+export type FinishDirection = 'UPWIND' | 'DOWNWIND' | 'REACH_EAST';
+
+export interface CourseStep {
+  kind: CourseStepKind;
+  label: string;
+  target?: Point2D; // Primary mark for UPWIND_MARK / OFFSET_MARK / REACH_MARK
+  gateLeft?: Point2D; // Left gate mark for GATE
+  gateRight?: Point2D; // Right gate mark for GATE
+  finishA?: Point2D; // Finish line end A
+  finishB?: Point2D; // Finish line end B
+  finishDir?: FinishDirection;
+}
 
 export interface WindState {
   twd: number; // True Wind Direction in degrees [0, 360), direction wind comes FROM
@@ -10,20 +39,52 @@ export interface WindState {
   tws: number; // True Wind Speed in knots
 }
 
+export interface WeatherConfig {
+  windDir: number; // Base TWD in degrees [0, 360)
+  windSpeedKts: number; // Mean TWS in knots
+  gustsKts: number; // Gust TWS in knots
+  oscillationDeg: number; // +/- Oscillation amplitude in degrees
+  currentSpeedKts: number; // Ocean current speed in knots
+  currentDirDeg: number; // Direction current flows TOWARD (set) in degrees [0, 360)
+  waveHeightM: number | null; // Significant wave height in meters
+}
+
+export interface VenueConfig {
+  name: string;
+  originLat: number;
+  originLon: number;
+  date: string; // YYYY-MM-DD
+  hour: number; // 0..23
+  minute: number; // 0..59
+}
+
 export interface Point2D {
   x: number; // East (+m)
   y: number; // North (+m)
 }
 
 export interface CourseConfig {
+  format: CourseFormat;
+  axisDeg: number; // Course upwind axis in degrees True
+  beatLength: number; // Distance from start center to Mark 1 (m)
+  lineLength: number; // Start line length (m)
+  startBiasDeg: number; // -10 (Pin favored) to +10 (Boat favored)
+  autoScaleToWind: boolean;
+  simEndTime: number; // Race duration in seconds
   pinEnd: Point2D;
   rcBoat: Point2D;
   mark1: Point2D;
-  offsetMark: Point2D;
-  gateLeft: Point2D;
-  gateRight: Point2D;
-  finishPin: Point2D;
+  offsetMark: Point2D | null;
+  mark2: Point2D | null; // Trapezoid reaching mark
+  wingMark: Point2D | null; // Triangle wing/gybe mark
+  gateLeft: Point2D | null;
+  gateRight: Point2D | null;
+  finishPin: Point2D; // Secondary finish mark (Finish line is finishA <-> finishB)
+  finishA: Point2D;
+  finishB: Point2D;
+  finishDir: FinishDirection;
   markZoneRadius: number;
+  steps: CourseStep[];
 }
 
 export interface BoatState {
@@ -32,7 +93,8 @@ export interface BoatState {
   x: number;
   y: number;
   hdg: number; // Heading degrees [0, 360)
-  speed: number; // Speed over ground in knots
+  speed: number; // Speed over ground (SOG) in knots
+  waterSpeed?: number; // Speed through water in knots
   leg: RaceLeg;
   gateChoice: 'L' | 'R'; // Preferred leeward gate mark
   finishedAt: number | null;
@@ -70,6 +132,7 @@ export interface ToggleSettings {
   dirtyAirCones: boolean;
   laylinesAndLadder: boolean;
   leaderLine: boolean;
+  mapLayer: boolean;
 }
 
 export interface HudTelemetry {

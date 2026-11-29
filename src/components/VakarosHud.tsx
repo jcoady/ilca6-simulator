@@ -7,7 +7,6 @@ import {
   Navigation,
   RotateCcw,
 } from 'lucide-react';
-import { COURSE } from '../sim/course';
 import {
   degToRad,
   dist2D,
@@ -15,10 +14,11 @@ import {
   normalizeSigned180,
   radToDeg,
 } from '../sim/math';
-import { HudTelemetry, RaceLeg } from '../types/regatta';
+import { CourseConfig, HudTelemetry, RaceLeg } from '../types/regatta';
 
 interface VakarosHudProps {
   telemetry: HudTelemetry;
+  course: CourseConfig;
   onRetryStart: () => void;
   onDropBesideLeader: () => void;
 }
@@ -31,25 +31,15 @@ export function formatRaceClock(seconds: number): string {
   return `${sign}${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-function getLegLabel(leg: RaceLeg): string {
-  switch (leg) {
-    case 0:
-      return 'Pre-Start';
-    case 1:
-      return 'Leg 1 · Upwind';
-    case 2:
-      return 'Offset Reach';
-    case 3:
-      return 'Leg 2 · Downwind';
-    case 4:
-      return 'Leg 3 · Finish Beat';
-    case 5:
-      return 'Finished';
-  }
+function getLegLabel(leg: RaceLeg, course: CourseConfig): string {
+  if (leg === 0) return 'Pre-Start';
+  if (leg > course.steps.length) return 'Finished';
+  return course.steps[leg - 1]?.label ?? `Leg ${leg}`;
 }
 
 export const VakarosHud: React.FC<VakarosHudProps> = ({
   telemetry,
+  course,
   onRetryStart,
   onDropBesideLeader,
 }) => {
@@ -69,14 +59,14 @@ export const VakarosHud: React.FC<VakarosHudProps> = ({
 
   const dtlFormatted = `${telemetry.dtl >= 0 ? '+' : ''}${telemetry.dtl.toFixed(1)} m`;
 
-  // Course & Start-Line Bias calculations
-  const lineDx = COURSE.rcBoat.x - COURSE.pinEnd.x;
-  const lineDy = COURSE.rcBoat.y - COURSE.pinEnd.y;
+  // Course & Start-Line Bias calculations from active course
+  const lineDx = course.rcBoat.x - course.pinEnd.x;
+  const lineDy = course.rcBoat.y - course.pinEnd.y;
   const lineLength = Math.hypot(lineDx, lineDy);
   const perpStartDeg = normalize360(radToDeg(Math.atan2(-lineDy, lineDx)));
-  const startCenterX = (COURSE.pinEnd.x + COURSE.rcBoat.x) * 0.5;
-  const startCenterY = (COURSE.pinEnd.y + COURSE.rcBoat.y) * 0.5;
-  const distToMark1 = dist2D(startCenterX, startCenterY, COURSE.mark1.x, COURSE.mark1.y);
+  const startCenterX = (course.pinEnd.x + course.rcBoat.x) * 0.5;
+  const startCenterY = (course.pinEnd.y + course.rcBoat.y) * 0.5;
+  const distToMark1 = dist2D(startCenterX, startCenterY, course.mark1.x, course.mark1.y);
   const angleDiffDeg = normalizeSigned180(telemetry.twd - perpStartDeg);
   const biasMeters = lineLength * Math.sin(degToRad(angleDiffDeg));
   const biasLabel =
@@ -93,7 +83,7 @@ export const VakarosHud: React.FC<VakarosHudProps> = ({
       <div className="px-4 py-3 bg-[#060b14]/80 border-b border-slate-800 flex items-center justify-between gap-3">
         <div>
           <div className="text-[11px] font-medium text-slate-400 tracking-wide">
-            {getLegLabel(telemetry.leg)}
+            {getLegLabel(telemetry.leg, course)}
           </div>
           <div
             className={`font-mono tabular-nums text-2xl font-bold tracking-tight leading-tight ${
@@ -117,7 +107,7 @@ export const VakarosHud: React.FC<VakarosHudProps> = ({
         </div>
       </div>
 
-      {/* OCS Alert Banner (dual-coded warning icon + explicit text) */}
+      {/* OCS Alert Banner */}
       {telemetry.isOcs && (
         <div
           role="alert"
@@ -125,11 +115,17 @@ export const VakarosHud: React.FC<VakarosHudProps> = ({
         >
           <div className="flex items-center gap-2 font-mono text-xs font-bold tracking-wide">
             <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-            <span>OCS — OVER LINE</span>
+            <span>
+              {!isPreStart && course.format === 'LA28_SPRINT'
+                ? 'OCS — DIP BELOW LINE TO CLEAR'
+                : 'OCS — OVER LINE'}
+            </span>
           </div>
-          <span className="text-[11px] font-medium text-rose-300">
-            {isPreStart ? 'Bear away' : 'Dip back'}
-          </span>
+          {(isPreStart || course.format !== 'LA28_SPRINT') && (
+            <span className="text-[11px] font-medium text-rose-300 shrink-0">
+              {isPreStart ? 'Bear away' : 'Dip back'}
+            </span>
+          )}
         </div>
       )}
 

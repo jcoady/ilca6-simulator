@@ -5,6 +5,7 @@ import { formatRaceClock } from './VakarosHud';
 
 interface PlaybackBarProps {
   raceTime: number;
+  simEndTime: number;
   isPlaying: boolean;
   speedMultiplier: 1 | 2 | 5;
   onTogglePlay: () => void;
@@ -15,6 +16,7 @@ interface PlaybackBarProps {
 
 export const PlaybackBar: React.FC<PlaybackBarProps> = ({
   raceTime,
+  simEndTime,
   isPlaying,
   speedMultiplier,
   onTogglePlay,
@@ -24,8 +26,8 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
 }) => {
   const speeds: (1 | 2 | 5)[] = [1, 2, 5];
   const progressPct =
-    ((raceTime - SIM_START_TIME) / (SIM_END_TIME - SIM_START_TIME)) * 100;
-  const gunPct = ((0 - SIM_START_TIME) / (SIM_END_TIME - SIM_START_TIME)) * 100;
+    ((raceTime - SIM_START_TIME) / (simEndTime - SIM_START_TIME)) * 100;
+  const gunPct = ((0 - SIM_START_TIME) / (simEndTime - SIM_START_TIME)) * 100;
 
   return (
     <div className="pointer-events-auto w-full max-w-[840px] mx-auto rounded-xl bg-[#0a111e]/95 backdrop-blur-md border border-slate-700/70 shadow-2xl px-4 py-2.5 flex flex-wrap sm:flex-nowrap items-center gap-3">
@@ -102,7 +104,7 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
           <input
             type="range"
             min={SIM_START_TIME}
-            max={SIM_END_TIME}
+            max={simEndTime}
             step={0.25}
             value={raceTime}
             onChange={(e) => onSeekAbsolute(parseFloat(e.target.value))}
@@ -116,7 +118,7 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({
         </div>
 
         <span className="font-mono tabular-nums text-[11px] text-slate-500 w-12 shrink-0">
-          +13:00
+          {formatRaceClock(simEndTime)}
         </span>
       </div>
 

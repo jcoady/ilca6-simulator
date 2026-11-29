@@ -1,4 +1,10 @@
-import React, { useEffect, useRef } from 'react';
+import React, {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+} from 'react';
 import {
   BoatState,
   CourseConfig,
@@ -8,14 +14,14 @@ import {
   TopBoatBadge,
   WindState,
 } from '../types/regatta';
-import { COURSE } from '../sim/course';
-import { clamp, degToRad, getSignedTwa } from '../sim/math';
+import { clamp, degToRad, getSignedTwa, metersToLatLon } from '../sim/math';
 import {
   computeDirtyAirCone,
   DirtyAirCone,
   isPointInDirtyAirCone,
 } from '../sim/physics';
 import { getOptimalDownwindTwa, getOptimalUpwindTwa } from '../sim/polar';
+import { RegattaMapHandle } from './RegattaMapLayer';
 
 interface CameraState {
   x: number; // World X at screen center
@@ -25,6 +31,7 @@ interface CameraState {
 
 interface RegattaCanvasProps {
   raceTime: number;
+  course: CourseConfig;
   player: PlayerBoatState;
   ghosts: BoatState[];
   ghostTrails: Point2D[][];
@@ -34,30 +41,53 @@ interface RegattaCanvasProps {
   leadBoat: BoatState;
   followedBoatId: string | null;
   selectedBoatId: string | null;
+  originLat: number;
+  originLon: number;
+  mapSyncRef: React.RefObject<RegattaMapHandle | null>;
+  mapActive: boolean;
+  placeOnWaterMode: boolean;
   cameraResetSignal: number;
   onDisableFollow: () => void;
   onStopFollowing: () => void;
   onSelectBoat: (boatId: string) => void;
+  onPlaceCourseAtLatLon: (lat: number, lon: number) => void;
 }
 
-export const RegattaCanvas: React.FC<RegattaCanvasProps> = ({
-  raceTime,
-  player,
-  ghosts,
-  ghostTrails,
-  wind,
-  toggles,
-  topGhostBadges,
-  leadBoat,
-  followedBoatId,
-  selectedBoatId,
-  cameraResetSignal,
-  onDisableFollow,
-  onStopFollowing,
-  onSelectBoat,
-}) => {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const cameraRef = useRef<CameraState>({ x: 0, y: 120, zoom: 1.45 });
+export interface RegattaCanvasHandle {
+  zoomIn: () => void;
+  zoomOut: () => void;
+  fitCoast: () => void;
+}
+
+export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>(
+  (
+    {
+      raceTime,
+      course,
+      player,
+      ghosts,
+      ghostTrails,
+      wind,
+      toggles,
+      topGhostBadges,
+      leadBoat,
+      followedBoatId,
+      selectedBoatId,
+      originLat,
+      originLon,
+      mapSyncRef,
+      mapActive,
+      placeOnWaterMode,
+      cameraResetSignal,
+      onDisableFollow,
+      onStopFollowing,
+      onSelectBoat,
+      onPlaceCourseAtLatLon,
+    },
+    ref
+  ) => {
+    const canvasRef = useRef<HTMLCanvasElement | null>(null);
+    const cameraRef = useRef<CameraState>({ x: 0, y: 120, zoom: 1.45 });
   const dragRef = useRef<{
     active: boolean;
     didDrag: boolean;
@@ -74,32 +104,44 @@ export const RegattaCanvas: React.FC<RegattaCanvasProps> = ({
     camStartY: 0,
   });
 
-  // Latest boats & callbacks refs for click hit-testing without rebinding event listeners
   const boatsRef = useRef<BoatState[]>([player, ...ghosts]);
   boatsRef.current = [player, ...ghosts];
 
   const followActiveRef = useRef<boolean>(toggles.followMyBoat || followedBoatId !== null);
   followActiveRef.current = toggles.followMyBoat || followedBoatId !== null;
 
+  const geoRef = useRef({ originLat, originLon, placeOnWaterMode });
+  geoRef.current = { originLat, originLon, placeOnWaterMode };
+
   const callbacksRef = useRef({
     onDisableFollow,
     onStopFollowing,
     onSelectBoat,
+    onPlaceCourseAtLatLon,
   });
   callbacksRef.current = {
     onDisableFollow,
     onStopFollowing,
     onSelectBoat,
+    onPlaceCourseAtLatLon,
   };
 
-  // Reset / re-center camera when requested (e.g. Retry Start, Drop Beside #1, or Re-center)
+  // Reset / re-center camera when requested (e.g. Retry Start, Drop Beside #1, Re-center, or Course change)
   useEffect(() => {
     if (cameraResetSignal > 0) {
+      const twdRad = degToRad(wind.twd);
       cameraRef.current = {
-        x: player.x,
-        y: player.y + 40,
-        zoom: Math.max(cameraRef.current.zoom, 1.55),
+        x: player.x + Math.sin(twdRad) * 40,
+        y: player.y + Math.cos(twdRad) * 40,
+        zoom: Math.max(cameraRef.current.zoom, 1.45),
       };
+      mapSyncRef.current?.syncCamera(
+        cameraRef.current.x,
+        cameraRef.current.y,
+        cameraRef.current.zoom,
+        originLat,
+        originLon
+      );
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cameraResetSignal]);
@@ -123,7 +165,7 @@ export const RegattaCanvas: React.FC<RegattaCanvasProps> = ({
     }
   }, [player, ghosts, toggles.followMyBoat, followedBoatId, raceTime]);
 
-  // Mouse wheel zoom, drag pan & click-to-select-boat handlers
+  // Mouse wheel zoom, drag pan, click-to-select-boat & place-on-water handlers
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -138,8 +180,8 @@ export const RegattaCanvas: React.FC<RegattaCanvasProps> = ({
       const worldBeforeX = cam.x + (mouseX - rect.width / 2) / cam.zoom;
       const worldBeforeY = cam.y - (mouseY - rect.height / 2) / cam.zoom;
 
-      const zoomFactor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-      const nextZoom = clamp(cam.zoom * zoomFactor, 0.35, 5.0);
+      const zoomFactor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+      const nextZoom = clamp(cam.zoom * zoomFactor, 0.03, 8.0);
 
       if (followActiveRef.current) {
         cam.zoom = nextZoom;
@@ -148,6 +190,15 @@ export const RegattaCanvas: React.FC<RegattaCanvasProps> = ({
         cam.x = worldBeforeX - (mouseX - rect.width / 2) / nextZoom;
         cam.y = worldBeforeY + (mouseY - rect.height / 2) / nextZoom;
       }
+
+      mapSyncRef.current?.syncCamera(
+        cam.x,
+        cam.y,
+        cam.zoom,
+        geoRef.current.originLat,
+        geoRef.current.originLon
+      );
+      drawFrameRef.current();
     };
 
     const handleMouseDown = (e: MouseEvent) => {
@@ -160,7 +211,7 @@ export const RegattaCanvas: React.FC<RegattaCanvasProps> = ({
         camStartX: cameraRef.current.x,
         camStartY: cameraRef.current.y,
       };
-      canvas.style.cursor = 'grabbing';
+      canvas.style.cursor = geoRef.current.placeOnWaterMode ? 'crosshair' : 'grabbing';
     };
 
     const handleMouseMove = (e: MouseEvent) => {
@@ -175,19 +226,42 @@ export const RegattaCanvas: React.FC<RegattaCanvasProps> = ({
       const zoom = cameraRef.current.zoom;
       cameraRef.current.x = dragRef.current.camStartX - dx / zoom;
       cameraRef.current.y = dragRef.current.camStartY + dy / zoom;
+
+      mapSyncRef.current?.syncCamera(
+        cameraRef.current.x,
+        cameraRef.current.y,
+        cameraRef.current.zoom,
+        geoRef.current.originLat,
+        geoRef.current.originLon
+      );
+      drawFrameRef.current();
     };
 
     const handleMouseUp = (e: MouseEvent) => {
       if (!dragRef.current.active) return;
       const wasDrag = dragRef.current.didDrag;
       dragRef.current.active = false;
-      canvas.style.cursor = 'grab';
+      canvas.style.cursor = geoRef.current.placeOnWaterMode ? 'crosshair' : 'grab';
 
       if (!wasDrag && e.button === 0) {
         const rect = canvas.getBoundingClientRect();
         const clickX = e.clientX - rect.left;
         const clickY = e.clientY - rect.top;
         const cam = cameraRef.current;
+
+        if (geoRef.current.placeOnWaterMode) {
+          const wx = cam.x + (clickX - rect.width / 2) / cam.zoom;
+          const wy = cam.y - (clickY - rect.height / 2) / cam.zoom;
+          const { lat, lon } = metersToLatLon(
+            wx,
+            wy,
+            geoRef.current.originLat,
+            geoRef.current.originLon
+          );
+          callbacksRef.current.onPlaceCourseAtLatLon(lat, lon);
+          return;
+        }
+
         const hullLen = clamp(5.2 * cam.zoom, 9, 26);
         const hitRadius = Math.max(20, hullLen * 1.2);
 
@@ -219,10 +293,9 @@ export const RegattaCanvas: React.FC<RegattaCanvasProps> = ({
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
     };
-  }, []);
+  }, [mapSyncRef]);
 
-  // Main Canvas Render Loop
-  useEffect(() => {
+  const drawFrame = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -238,30 +311,38 @@ export const RegattaCanvas: React.FC<RegattaCanvasProps> = ({
       canvas.height = Math.floor(height * dpr);
     }
 
+    const cam = cameraRef.current;
+
+    // Sync MapLibre background geography pixel-for-pixel every frame
+    if (toggles.mapLayer) {
+      mapSyncRef.current?.syncCamera(cam.x, cam.y, cam.zoom, originLat, originLon);
+    }
+
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    const cam = cameraRef.current;
     const toScreenX = (wx: number) => width / 2 + (wx - cam.x) * cam.zoom;
     const toScreenY = (wy: number) => height / 2 - (wy - cam.y) * cam.zoom;
 
-    // 1. Deep navy-black ocean background (#060b14)
-    ctx.fillStyle = '#060b14';
-    ctx.fillRect(0, 0, width, height);
+    // 1. Transparent when MapLibre dark geography is active, else deep navy-black ocean (#060b14)
+    ctx.clearRect(0, 0, width, height);
+    if (!mapActive) {
+      ctx.fillStyle = '#060b14';
+      ctx.fillRect(0, 0, width, height);
 
-    // Subtle ocean radial depth sheen
-    const grad = ctx.createRadialGradient(
-      width * 0.5,
-      height * 0.45,
-      40,
-      width * 0.5,
-      height * 0.5,
-      Math.max(width, height) * 0.75
-    );
-    grad.addColorStop(0, 'rgba(14, 30, 56, 0.28)');
-    grad.addColorStop(1, 'rgba(6, 11, 20, 0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, width, height);
+      const grad = ctx.createRadialGradient(
+        width * 0.5,
+        height * 0.45,
+        40,
+        width * 0.5,
+        height * 0.5,
+        Math.max(width, height) * 0.75
+      );
+      grad.addColorStop(0, 'rgba(14, 30, 56, 0.28)');
+      grad.addColorStop(1, 'rgba(6, 11, 20, 0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, width, height);
+    }
 
     // World bounds visible on screen
     const minWX = cam.x - width / (2 * cam.zoom);
@@ -270,7 +351,7 @@ export const RegattaCanvas: React.FC<RegattaCanvasProps> = ({
     const maxWY = cam.y + height / (2 * cam.zoom);
 
     // 2. 100m Grid
-    draw100mGrid(ctx, minWX, maxWX, minWY, maxWY, toScreenX, toScreenY, cam.zoom);
+    draw100mGrid(ctx, minWX, maxWX, minWY, maxWY, toScreenX, toScreenY, cam.zoom, mapActive);
 
     // 3. Wind Vectors (if toggled ON)
     if (toggles.windVectors) {
@@ -281,7 +362,7 @@ export const RegattaCanvas: React.FC<RegattaCanvasProps> = ({
     if (toggles.laylinesAndLadder) {
       drawLaylinesAndLadder(
         ctx,
-        COURSE,
+        course,
         wind,
         leadBoat,
         player,
@@ -298,10 +379,10 @@ export const RegattaCanvas: React.FC<RegattaCanvasProps> = ({
     }
 
     // 5. Red-to-White Start Line, Pre-Start 50m/100m Staging Lines & Finish Line
-    drawStartAndFinishLines(ctx, COURSE, raceTime, toScreenX, toScreenY, cam.zoom);
+    drawStartAndFinishLines(ctx, course, raceTime, toScreenX, toScreenY, cam.zoom);
 
     // 6. Yellow Drift Circles around Marks / Pin / RC Boat + Course Marks
-    drawCourseMarksAndDriftCircles(ctx, COURSE, wind, toScreenX, toScreenY, cam.zoom);
+    drawCourseMarksAndDriftCircles(ctx, course, wind, toScreenX, toScreenY, cam.zoom);
 
     // 7. Dirty Air Cones (if toggled ON)
     const ghostCones: DirtyAirCone[] = ghosts.map((g) => computeDirtyAirCone(g, wind));
@@ -315,7 +396,7 @@ export const RegattaCanvas: React.FC<RegattaCanvasProps> = ({
     }
     drawWakeTrail(ctx, player.trail, toScreenX, toScreenY, 'rgba(34, 211, 238, 0.65)', 2.2);
 
-    // 9. Ghost Boats (25 ILCA 6 hulls)
+    // 9. Ghost Boats
     const topIds = new Set(topGhostBadges.map((b) => b.id));
     for (let i = 0; i < ghosts.length; i++) {
       const g = ghosts[i];
@@ -353,6 +434,7 @@ export const RegattaCanvas: React.FC<RegattaCanvasProps> = ({
     ctx.restore();
   }, [
     raceTime,
+    course,
     player,
     ghosts,
     ghostTrails,
@@ -362,16 +444,63 @@ export const RegattaCanvas: React.FC<RegattaCanvasProps> = ({
     leadBoat,
     followedBoatId,
     selectedBoatId,
+    originLat,
+    originLon,
+    mapActive,
+    mapSyncRef,
   ]);
+
+  const drawFrameRef = useRef(drawFrame);
+  drawFrameRef.current = drawFrame;
+
+  // Main Canvas Render Loop + Pixel-for-Pixel MapLibre Camera Sync
+  useEffect(() => {
+    drawFrame();
+  }, [drawFrame]);
+
+  useEffect(() => {
+    const onResize = () => drawFrameRef.current();
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useImperativeHandle(ref, () => ({
+    zoomIn() {
+      const cam = cameraRef.current;
+      cam.zoom = clamp(cam.zoom * 1.4, 0.03, 8.0);
+      mapSyncRef.current?.syncCamera(cam.x, cam.y, cam.zoom, originLat, originLon);
+      drawFrameRef.current();
+    },
+    zoomOut() {
+      const cam = cameraRef.current;
+      cam.zoom = clamp(cam.zoom / 1.4, 0.03, 8.0);
+      mapSyncRef.current?.syncCamera(cam.x, cam.y, cam.zoom, originLat, originLon);
+      drawFrameRef.current();
+    },
+    fitCoast() {
+      const cam = cameraRef.current;
+      cam.zoom = 0.045;
+      cam.x = course.mark1.x * 0.4;
+      cam.y = course.mark1.y * 0.4;
+      callbacksRef.current.onDisableFollow();
+      callbacksRef.current.onStopFollowing();
+      mapSyncRef.current?.syncCamera(cam.x, cam.y, cam.zoom, originLat, originLon);
+      drawFrameRef.current();
+    },
+  }));
 
   return (
     <canvas
       ref={canvasRef}
-      className="block w-full h-full cursor-grab"
+      className={`relative z-[1] block w-full h-full bg-transparent ${
+        placeOnWaterMode ? 'cursor-crosshair' : 'cursor-grab'
+      }`}
       aria-label="2D Sailing Regatta Racecourse Canvas"
     />
   );
-};
+});
+
+RegattaCanvas.displayName = 'RegattaCanvas';
 
 function draw100mGrid(
   ctx: CanvasRenderingContext2D,
@@ -381,9 +510,10 @@ function draw100mGrid(
   maxWY: number,
   toScreenX: (x: number) => number,
   toScreenY: (y: number) => number,
-  zoom: number
+  zoom: number,
+  mapActive: boolean
 ) {
-  const step = 100;
+  const step = zoom < 0.08 ? 2000 : zoom < 0.2 ? 1000 : zoom < 0.5 ? 500 : 100;
   const startX = Math.floor(minWX / step) * step;
   const endX = Math.ceil(maxWX / step) * step;
   const startY = Math.floor(minWY / step) * step;
@@ -391,22 +521,24 @@ function draw100mGrid(
 
   ctx.save();
   ctx.lineWidth = 1;
+  const lineAlpha = mapActive ? 0.045 : 0.065;
+  const axisAlpha = mapActive ? 0.1 : 0.14;
 
   for (let x = startX; x <= endX; x += step) {
     const sx = Math.round(toScreenX(x)) + 0.5;
     const isAxis = x === 0;
     ctx.strokeStyle = isAxis
-      ? 'rgba(148, 163, 184, 0.14)'
-      : 'rgba(148, 163, 184, 0.065)';
+      ? `rgba(148, 163, 184, ${axisAlpha})`
+      : `rgba(148, 163, 184, ${lineAlpha})`;
     ctx.beginPath();
     ctx.moveTo(sx, 0);
     ctx.lineTo(sx, ctx.canvas.height);
     ctx.stroke();
 
-    if (zoom > 0.55) {
+    if (zoom > 0.55 || step >= 1000) {
       ctx.fillStyle = 'rgba(148, 163, 184, 0.28)';
       ctx.font = '500 10px "JetBrains Mono", monospace';
-      ctx.fillText(`${x}m`, sx + 4, 16);
+      ctx.fillText(step >= 1000 ? `${x / 1000}km` : `${x}m`, sx + 4, 16);
     }
   }
 
@@ -414,17 +546,17 @@ function draw100mGrid(
     const sy = Math.round(toScreenY(y)) + 0.5;
     const isAxis = y === 0;
     ctx.strokeStyle = isAxis
-      ? 'rgba(148, 163, 184, 0.14)'
-      : 'rgba(148, 163, 184, 0.065)';
+      ? `rgba(148, 163, 184, ${axisAlpha})`
+      : `rgba(148, 163, 184, ${lineAlpha})`;
     ctx.beginPath();
     ctx.moveTo(0, sy);
     ctx.lineTo(ctx.canvas.width, sy);
     ctx.stroke();
 
-    if (zoom > 0.55) {
+    if (zoom > 0.55 || step >= 1000) {
       ctx.fillStyle = 'rgba(148, 163, 184, 0.28)';
       ctx.font = '500 10px "JetBrains Mono", monospace';
-      ctx.fillText(`${y}m`, 8, sy - 4);
+      ctx.fillText(step >= 1000 ? `${y / 1000}km` : `${y}m`, 8, sy - 4);
     }
   }
   ctx.restore();
@@ -441,18 +573,17 @@ function drawWindVectors(
   wind: WindState,
   t: number
 ) {
-  const spacing = 110;
+  const worldSpan = Math.max(100, maxWX - minWX);
+  const rawSpacing = Math.max(110, worldSpan / 11);
+  const spacing = Math.ceil(rawSpacing / 50) * 50;
   const startX = Math.floor(minWX / spacing) * spacing;
   const endX = Math.ceil(maxWX / spacing) * spacing;
   const startY = Math.floor(minWY / spacing) * spacing;
   const endY = Math.ceil(maxWY / spacing) * spacing;
 
-  // Direction wind blows TO
   const blowRad = degToRad(wind.twd + 180);
   const ux = Math.sin(blowRad);
   const uy = Math.cos(blowRad);
-
-  // Smooth drift phase along wind direction
   const drift = ((t * 14) % spacing + spacing) % spacing;
 
   ctx.save();
@@ -467,10 +598,9 @@ function drawWindVectors(
       const sx = toScreenX(px);
       const sy = toScreenY(py);
 
-      // Screen vector (y inverted)
       const svx = ux;
       const svy = -uy;
-      const arrowLen = 20 + (wind.tws - 8) * 1.4;
+      const arrowLen = clamp(20 + (wind.tws - 8) * 1.4, 14, 34);
 
       const x0 = sx - svx * (arrowLen * 0.5);
       const y0 = sy - svy * (arrowLen * 0.5);
@@ -482,7 +612,6 @@ function drawWindVectors(
       ctx.lineTo(x1, y1);
       ctx.stroke();
 
-      // Arrowhead
       const headLen = 5.5;
       const angle = Math.atan2(svy, svx);
       ctx.beginPath();
@@ -518,7 +647,6 @@ function drawLaylinesAndLadder(
   const optUp = getOptimalUpwindTwa(wind.tws);
   const optDown = getOptimalDownwindTwa(wind.tws);
 
-  // Upwind laylines down from Mark 1
   const drawRay = (
     ox: number,
     oy: number,
@@ -538,38 +666,42 @@ function drawLaylinesAndLadder(
     ctx.stroke();
   };
 
-  // Mark 1 starboard & port upwind laylines (extending downwind from M1)
+  // Mark 1 starboard & port upwind laylines
   drawRay(
     course.mark1.x,
     course.mark1.y,
     wind.twd - optUp + 180,
-    560,
+    course.beatLength + 90,
     'rgba(52, 211, 153, 0.28)'
   );
   drawRay(
     course.mark1.x,
     course.mark1.y,
     wind.twd + optUp + 180,
-    560,
+    course.beatLength + 90,
     'rgba(248, 113, 113, 0.28)'
   );
 
-  // Downwind laylines upward from Leeward Gate if player or leader is on Leg 3
-  if (leadBoat.leg === 3 || player.leg === 3) {
-    drawRay(
-      course.gateLeft.x,
-      course.gateLeft.y,
-      wind.twd - optDown + 180,
-      460,
-      'rgba(56, 189, 248, 0.22)'
-    );
-    drawRay(
-      course.gateRight.x,
-      course.gateRight.y,
-      wind.twd + optDown + 180,
-      460,
-      'rgba(56, 189, 248, 0.22)'
-    );
+  // Downwind laylines upward from Leeward Gate if active
+  if (course.gateLeft && course.gateRight) {
+    const leadStep = course.steps[leadBoat.leg - 1];
+    const playerStep = course.steps[player.leg - 1];
+    if (leadStep?.kind === 'GATE' || playerStep?.kind === 'GATE') {
+      drawRay(
+        course.gateLeft.x,
+        course.gateLeft.y,
+        wind.twd - optDown + 180,
+        course.beatLength,
+        'rgba(56, 189, 248, 0.22)'
+      );
+      drawRay(
+        course.gateRight.x,
+        course.gateRight.y,
+        wind.twd + optDown + 180,
+        course.beatLength,
+        'rgba(56, 189, 248, 0.22)'
+      );
+    }
   }
 
   // Perpendicular white wind-axis ladder rungs every 200m upwind from the start line (200m, 400m, 600m)
@@ -581,7 +713,7 @@ function drawLaylinesAndLadder(
   const px = Math.cos(twdRad);
   const py = -Math.sin(twdRad);
 
-  const halfSpan = 340;
+  const halfSpan = 360;
   const rungDistances = [200, 400, 600];
 
   for (const dist of rungDistances) {
@@ -601,14 +733,13 @@ function drawLaylinesAndLadder(
     ctx.lineTo(toScreenX(x2), toScreenY(y2));
     ctx.stroke();
 
-    // Keep label visible along the rung near the current viewport horizontal projection
     const camProj = clamp((cam.x - cx) * px + (cam.y - cy) * py, -halfSpan + 45, halfSpan - 45);
     const lx = cx + px * camProj;
     const ly = cy + py * camProj;
     const slx = toScreenX(lx);
     const sly = toScreenY(ly);
 
-    if (zoom > 0.3) {
+    if (zoom > 0.25) {
       const label = `${dist}m`;
       ctx.setLineDash([]);
       ctx.font = '700 11px "JetBrains Mono", monospace';
@@ -672,7 +803,6 @@ function drawStartAndFinishLines(
   ctx.save();
 
   const isPreStart = raceTime < 0;
-  // Pre-start 50m / 100m staging lines & ~120m angled extensions (fade out smoothly after simTime > 15s)
   const stagingAlpha =
     raceTime <= 15 ? 1 : raceTime < 25 ? 1 - (raceTime - 15) / 10 : 0;
 
@@ -683,11 +813,9 @@ function drawStartAndFinishLines(
   if (stagingAlpha > 0 && lineLen > 0) {
     const lx = dx / lineLen;
     const ly = dy / lineLen;
-    // Unit normal pointing toward pre-start side (-Y when Pin is left and RC is right)
     const nx = dy / lineLen;
     const ny = -dx / lineLen;
 
-    // Angled white extension lines running back ~120m from Pin and RC Boat (10° outward flare)
     const flareTan = Math.tan(degToRad(10));
     const extDist = 120;
 
@@ -706,7 +834,6 @@ function drawStartAndFinishLines(
     ctx.lineTo(toScreenX(rcExtX), toScreenY(rcExtY));
     ctx.stroke();
 
-    // Parallel 50m and 100m staging lines bounded between the Pin & RC extension lines
     for (const dist of [50, 100]) {
       const leftX = course.pinEnd.x + nx * dist - lx * (dist * flareTan);
       const leftY = course.pinEnd.y + ny * dist - ly * (dist * flareTan);
@@ -721,21 +848,22 @@ function drawStartAndFinishLines(
       ctx.lineTo(toScreenX(rightX), toScreenY(rightY));
       ctx.stroke();
 
-      // Label 50m / 100m cleanly along the staging line
-      const midSX = (toScreenX(leftX) + toScreenX(rightX)) * 0.5;
-      const midSY = (toScreenY(leftY) + toScreenY(rightY)) * 0.5;
-      const label = `${dist}m`;
-      ctx.setLineDash([]);
-      ctx.font = '700 10px "JetBrains Mono", monospace';
-      const tw = ctx.measureText(label).width;
-      ctx.fillStyle = `rgba(6, 11, 20, ${0.85 * stagingAlpha})`;
-      ctx.beginPath();
-      ctx.roundRect(midSX - tw / 2 - 5, midSY - 8, tw + 10, 16, 3);
-      ctx.fill();
-      ctx.fillStyle = `rgba(248, 250, 252, ${0.92 * stagingAlpha})`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(label, midSX, midSY);
+      if (zoom >= 0.25) {
+        const midSX = (toScreenX(leftX) + toScreenX(rightX)) * 0.5;
+        const midSY = (toScreenY(leftY) + toScreenY(rightY)) * 0.5;
+        const label = `${dist}m`;
+        ctx.setLineDash([]);
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        const tw = ctx.measureText(label).width;
+        ctx.fillStyle = `rgba(6, 11, 20, ${0.85 * stagingAlpha})`;
+        ctx.beginPath();
+        ctx.roundRect(midSX - tw / 2 - 5, midSY - 8, tw + 10, 16, 3);
+        ctx.fill();
+        ctx.fillStyle = `rgba(248, 250, 252, ${0.92 * stagingAlpha})`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, midSX, midSY);
+      }
     }
   }
 
@@ -753,38 +881,48 @@ function drawStartAndFinishLines(
   ctx.lineTo(rX, rY);
   ctx.stroke();
 
-  // "START" Watermark along the pre-start side of the line
-  const midX = (pX + rX) * 0.5;
-  const midY = (pY + rY) * 0.5;
-  const fontSize = clamp(16 * zoom, 11, 34);
-  ctx.font = `700 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
-  ctx.fillStyle = isPreStart
-    ? 'rgba(239, 68, 68, 0.24)'
-    : 'rgba(248, 250, 252, 0.16)';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'top';
-  ctx.fillText('S T A R T', midX, midY + 8);
+  // "START" Watermark aligned parallel to the start line on the pre-start side
+  if (zoom >= 0.22) {
+    const midX = (pX + rX) * 0.5;
+    const midY = (pY + rY) * 0.5;
+    const lineAngleScreen = Math.atan2(rY - pY, rX - pX);
+    const fontSize = clamp(16 * zoom, 11, 34);
 
-  // Finish Line at Mark 1 -> Finish Pin
-  const m1X = toScreenX(course.mark1.x);
-  const m1Y = toScreenY(course.mark1.y);
-  const fpX = toScreenX(course.finishPin.x);
-  const fpY = toScreenY(course.finishPin.y);
+    ctx.save();
+    ctx.translate(midX, midY);
+    ctx.rotate(lineAngleScreen);
+    ctx.font = `700 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
+    ctx.fillStyle = isPreStart
+      ? 'rgba(239, 68, 68, 0.26)'
+      : 'rgba(248, 250, 252, 0.16)';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText('S T A R T', 0, 8);
+    ctx.restore();
+  }
 
-  ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
+  // Finish Line (course.finishA -> course.finishB)
+  const fAX = toScreenX(course.finishA.x);
+  const fAY = toScreenY(course.finishA.y);
+  const fBX = toScreenX(course.finishB.x);
+  const fBY = toScreenY(course.finishB.y);
+
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.78)';
   ctx.lineWidth = 2;
   ctx.setLineDash([7, 5]);
   ctx.beginPath();
-  ctx.moveTo(m1X, m1Y);
-  ctx.lineTo(fpX, fpY);
+  ctx.moveTo(fAX, fAY);
+  ctx.lineTo(fBX, fBY);
   ctx.stroke();
 
-  ctx.setLineDash([]);
-  ctx.font = `600 ${clamp(11 * zoom, 9, 15)}px "JetBrains Mono", monospace`;
-  ctx.fillStyle = 'rgba(125, 211, 252, 0.55)';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'bottom';
-  ctx.fillText('FINISH', (m1X + fpX) * 0.5, (m1Y + fpY) * 0.5 - 6);
+  if (zoom >= 0.22) {
+    ctx.setLineDash([]);
+    ctx.font = `600 ${clamp(11 * zoom, 9, 15)}px "JetBrains Mono", monospace`;
+    ctx.fillStyle = 'rgba(125, 211, 252, 0.65)';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText('FINISH', (fAX + fBX) * 0.5, (fAY + fBY) * 0.5 - 6);
+  }
 
   ctx.restore();
 }
@@ -802,6 +940,7 @@ function drawCourseMarksAndDriftCircles(
   const driftRadiusPx = Math.max(8, course.markZoneRadius * zoom);
 
   const drawDriftCircle = (wx: number, wy: number) => {
+    if (zoom < 0.15) return;
     const sx = toScreenX(wx);
     const sy = toScreenY(wy);
     ctx.beginPath();
@@ -819,11 +958,10 @@ function drawCourseMarksAndDriftCircles(
     drawDriftCircle(wx, wy);
     const sx = toScreenX(wx);
     const sy = toScreenY(wy);
-    const r = clamp(4.5 * Math.sqrt(zoom), 4, 8);
+    const r = clamp(4.5 * Math.sqrt(zoom), 2.5, 8);
 
-    // Buoy outer glow
     ctx.beginPath();
-    ctx.arc(sx, sy, r + 3, 0, Math.PI * 2);
+    ctx.arc(sx, sy, r + 2.5, 0, Math.PI * 2);
     ctx.fillStyle = 'rgba(250, 204, 21, 0.22)';
     ctx.fill();
 
@@ -835,24 +973,41 @@ function drawCourseMarksAndDriftCircles(
     ctx.strokeStyle = '#060b14';
     ctx.stroke();
 
-    ctx.font = '600 10px "JetBrains Mono", monospace';
-    ctx.fillStyle = 'rgba(254, 240, 138, 0.9)';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(label, sx + r + 6, sy);
+    if (zoom >= 0.22) {
+      ctx.font = '600 10px "JetBrains Mono", monospace';
+      ctx.fillStyle = 'rgba(254, 240, 138, 0.9)';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, sx + r + 6, sy);
+    }
   };
 
-  // Pin End
   drawBuoy(course.pinEnd.x, course.pinEnd.y, 'PIN', '#fb923c');
-  // Windward Mark 1
   drawBuoy(course.mark1.x, course.mark1.y, 'MARK 1', '#facc15');
-  // Offset Mark
-  drawBuoy(course.offsetMark.x, course.offsetMark.y, 'OFFSET', '#facc15');
-  // Leeward Gate
-  drawBuoy(course.gateLeft.x, course.gateLeft.y, 'GATE L', '#facc15');
-  drawBuoy(course.gateRight.x, course.gateRight.y, 'GATE R', '#facc15');
-  // Finish Pin
-  drawBuoy(course.finishPin.x, course.finishPin.y, 'FIN PIN', '#38bdf8');
+
+  if (course.offsetMark) {
+    drawBuoy(course.offsetMark.x, course.offsetMark.y, 'OFFSET', '#facc15');
+  }
+  if (course.mark2) {
+    drawBuoy(course.mark2.x, course.mark2.y, 'MARK 2', '#facc15');
+  }
+  if (course.wingMark) {
+    drawBuoy(course.wingMark.x, course.wingMark.y, 'WING', '#facc15');
+  }
+  if (course.gateLeft) {
+    drawBuoy(course.gateLeft.x, course.gateLeft.y, 'GATE L', '#facc15');
+  }
+  if (course.gateRight) {
+    drawBuoy(course.gateRight.x, course.gateRight.y, 'GATE R', '#facc15');
+  }
+
+  // Finish buoys
+  const finishAIsM1 =
+    Math.hypot(course.finishA.x - course.mark1.x, course.finishA.y - course.mark1.y) < 1;
+  if (!finishAIsM1) {
+    drawBuoy(course.finishA.x, course.finishA.y, 'FIN A', '#38bdf8');
+  }
+  drawBuoy(course.finishB.x, course.finishB.y, 'FIN PIN', '#38bdf8');
 
   // RC Boat (with yellow drift circle)
   drawDriftCircle(course.rcBoat.x, course.rcBoat.y);
@@ -875,16 +1030,17 @@ function drawCourseMarksAndDriftCircles(
   ctx.fill();
   ctx.stroke();
 
-  // Orange RC Flag
   ctx.fillStyle = '#f97316';
   ctx.fillRect(-2.5, -2, 5, 5);
   ctx.restore();
 
-  ctx.font = '600 10px "JetBrains Mono", monospace';
-  ctx.fillStyle = 'rgba(226, 232, 240, 0.88)';
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('RC', rcX + 12, rcY);
+  if (zoom >= 0.22) {
+    ctx.font = '600 10px "JetBrains Mono", monospace';
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.88)';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('RC', rcX + 12, rcY);
+  }
 
   ctx.restore();
 }
@@ -902,10 +1058,8 @@ function drawDirtyAirCones(
     const c = cones[i];
     const affectsPlayer = isPointInDirtyAirCone(player.x, player.y, c);
 
-    // Base & far end points in world space
     const endDist = c.length;
     const endHalfW = c.startHalfWidth + endDist * Math.tan(c.halfAngleRad);
-    // Perpendicular vector
     const px = c.uy;
     const py = -c.ux;
 
@@ -966,7 +1120,6 @@ function drawWakeTrail(
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  // Draw in 4 fading alpha buckets for high performance across 26 boats
   const buckets = 4;
   const n = pts.length;
   for (let b = 0; b < buckets; b++) {
@@ -1003,7 +1156,6 @@ function drawIlca6Boat(
   const sx = toScreenX(boat.x);
   const sy = toScreenY(boat.y);
 
-  // Skip offscreen boats
   if (
     sx < -40 ||
     sx > ctx.canvas.width + 40 ||
@@ -1013,21 +1165,17 @@ function drawIlca6Boat(
     return;
   }
 
-  // Boat scale: physically 4.23m ILCA 6, clamped to stay clearly legible when zoomed out
   const hullLen = clamp(5.2 * zoom, 9, 26);
   const hullHalfW = hullLen * 0.25;
 
   const signedTwa = getSignedTwa(wind.twd, boat.hdg);
   const absTwa = Math.abs(signedTwa);
-  // Boom angle relative to boat centerline (0° upwind -> ~75° downwind)
-  // If wind is on Starboard (signedTwa > 0), boom goes to Port (-X in boat local frame)
   const tackDir = signedTwa >= 0 ? -1 : 1;
   const boomAngleDeg = clamp((absTwa - 25) * 0.56, 6, 78) * tackDir;
 
   ctx.save();
   ctx.translate(sx, sy);
 
-  // Selected ghost boat target ring
   if (isSelected && !isPlayer) {
     ctx.beginPath();
     ctx.arc(0, 0, hullLen * 1.02, 0, Math.PI * 2);
@@ -1038,7 +1186,6 @@ function drawIlca6Boat(
     ctx.setLineDash([]);
   }
 
-  // Player tactical ring & heading guide
   if (isPlayer) {
     ctx.beginPath();
     ctx.arc(0, 0, hullLen * 0.95, 0, Math.PI * 2);
@@ -1051,7 +1198,6 @@ function drawIlca6Boat(
 
   ctx.rotate(degToRad(boat.hdg));
 
-  // Heading vector tick ahead of player bow
   if (isPlayer) {
     ctx.beginPath();
     ctx.moveTo(0, -hullLen * 0.65);
@@ -1063,7 +1209,6 @@ function drawIlca6Boat(
     ctx.setLineDash([]);
   }
 
-  // Hull shape (pointed bow at -Y, flat transom at +Y)
   ctx.beginPath();
   ctx.moveTo(0, -hullLen * 0.58);
   ctx.quadraticCurveTo(hullHalfW * 1.15, -hullLen * 0.08, hullHalfW * 0.78, hullLen * 0.46);
@@ -1087,15 +1232,12 @@ function drawIlca6Boat(
   ctx.fill();
   ctx.stroke();
 
-  // Cambered ILCA 6 sail from mast step (-0.28 * hullLen) along boomAngleDeg
   const mastY = -hullLen * 0.25;
   const sailLen = hullLen * 0.78;
   const boomRad = degToRad(boomAngleDeg);
-  // Boom points aft (+Y) rotated by boomAngleDeg
   const clewX = -Math.sin(boomRad) * sailLen;
   const clewY = mastY + Math.cos(boomRad) * sailLen;
 
-  // Camber curve outward toward leeward side
   const midX = clewX * 0.5 + tackDir * hullLen * 0.14;
   const midY = (mastY + clewY) * 0.5;
 
@@ -1116,10 +1258,10 @@ function drawTopGhostBadges(
   toScreenY: (y: number) => number,
   zoom: number
 ) {
+  if (zoom < 0.22) return;
   ctx.save();
   const hullOffset = clamp(5.2 * zoom, 9, 26) * 0.95 + 14;
 
-  // Compute screen positions and nudge vertically if badges overlap
   const placed: { x: number; y: number; w: number; h: number; badge: TopBoatBadge }[] = [];
 
   for (const b of badges) {
@@ -1143,7 +1285,6 @@ function drawTopGhostBadges(
     const left = x - w / 2;
     const top = y - h / 2;
 
-    // Leader line down to boat
     ctx.strokeStyle =
       badge.rank === 1
         ? 'rgba(250, 204, 21, 0.55)'
@@ -1154,7 +1295,6 @@ function drawTopGhostBadges(
     ctx.lineTo(toScreenX(badge.x), toScreenY(badge.y) - 4);
     ctx.stroke();
 
-    // Badge card
     ctx.fillStyle = 'rgba(10, 17, 30, 0.92)';
     ctx.strokeStyle =
       badge.rank === 1
@@ -1168,7 +1308,6 @@ function drawTopGhostBadges(
     ctx.fill();
     ctx.stroke();
 
-    // Rank accent text + sail number + speed
     ctx.font = '700 11px "JetBrains Mono", monospace';
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
