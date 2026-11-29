@@ -11,9 +11,13 @@ import { VakarosHud } from './components/VakarosHud';
 import { DEFAULT_VENUE, fetchOpenMeteoConditions } from './services/openMeteo';
 import {
   BUILTIN_SHIPPING_ZONES,
+  detectSanPedroRacingArea,
   fetchShorelinePolylines,
   filterShippingZonesForVenue,
   getCachedShorelinePolylines,
+  getSanPedroAreaCenter,
+  isNearSanPedro,
+  resolveSanPedroActiveArea,
   solveCourseWithShoreClearance,
 } from './services/shoreline';
 import {
@@ -44,6 +48,8 @@ import {
   PlaybackSpeed,
   PlayerBoatState,
   RankedBoatEntry,
+  SanPedroActiveArea,
+  SanPedroAreaMode,
   ShippingZoneGeo,
   TargetRaceDuration,
   ToggleSettings,
@@ -62,6 +68,8 @@ export default function App() {
   const [startBiasDeg, setStartBiasDeg] = useState<number>(0);
   const [venue, setVenue] = useState<VenueConfig>(DEFAULT_VENUE);
   const [weather, setWeather] = useState<WeatherConfig>(DEFAULT_WEATHER_CONFIG);
+  const [sanPedroAreaMode, setSanPedroAreaMode] =
+    useState<SanPedroAreaMode>('area2');
   const [beatLengthOverride, setBeatLengthOverride] = useState<number | undefined>(
     undefined
   );
@@ -70,6 +78,7 @@ export default function App() {
     minTssDistMeters: number | null;
     outsideTss: boolean;
     inSanPedroRacingArea: boolean;
+    sanPedroAreaNumber: SanPedroActiveArea | null;
     insideRacingAreaBox: boolean;
     shoreNudgedMeters: number;
     shoreChecking: boolean;
@@ -78,6 +87,7 @@ export default function App() {
     minTssDistMeters: null,
     outsideTss: true,
     inSanPedroRacingArea: true,
+    sanPedroAreaNumber: 2,
     insideRacingAreaBox: true,
     shoreNudgedMeters: 0,
     shoreChecking: true,
@@ -147,6 +157,7 @@ export default function App() {
       minTssDistMeters: shoreMeta.minTssDistMeters,
       outsideTss: shoreMeta.outsideTss,
       inSanPedroRacingArea: shoreMeta.inSanPedroRacingArea,
+      sanPedroAreaNumber: shoreMeta.sanPedroAreaNumber,
       insideRacingAreaBox: shoreMeta.insideRacingAreaBox,
       shoreNudgedMeters: shoreMeta.shoreNudgedMeters,
       shoreChecking: shoreMeta.shoreChecking,
@@ -536,6 +547,7 @@ export default function App() {
       showNudgeToast: boolean;
       resetRaceIfAdjusted: boolean;
       weatherSnapshot: WeatherConfig;
+      designatedArea?: SanPedroActiveArea | null;
     }) => {
       const reqId = ++placementReqRef.current;
       setShoreMeta((prev) => ({
@@ -570,6 +582,7 @@ export default function App() {
         polylines: fetchRes.polylines,
         shippingZones: combinedShippingZones,
         overpassOk: fetchRes.overpassOk,
+        designatedArea: params.designatedArea,
         checkMapWater: (lat, lon, ringRadiusM) =>
           mapSyncRef.current?.checkWaterAtLatLon(lat, lon, ringRadiusM) ?? null,
       });
@@ -581,6 +594,7 @@ export default function App() {
         minTssDistMeters: solved.minTssDistMeters,
         outsideTss: solved.outsideTss,
         inSanPedroRacingArea: solved.inSanPedroRacingArea,
+        sanPedroAreaNumber: solved.sanPedroAreaNumber,
         insideRacingAreaBox: solved.insideRacingAreaBox,
         shoreNudgedMeters: solved.nudgedMeters,
         shoreChecking: false,
@@ -616,7 +630,9 @@ export default function App() {
         if (solved.nudgedMeters > 5) {
           parts.push(
             solved.inSanPedroRacingArea
-              ? `Course centered (${solved.nudgedMeters}m) inside Racing Area`
+              ? `Course centered (${solved.nudgedMeters}m) inside RACING AREA ${
+                  solved.sanPedroAreaNumber ?? 2
+                }`
               : `Course nudged ${solved.nudgedMeters}m into clear water`
           );
         } else {
@@ -673,7 +689,7 @@ export default function App() {
     [showShoreToast]
   );
 
-  // Run initial shoreline clearance & Open-Meteo marine/tide fetch for default venue on mount
+  // Run initial shoreline clearance & Open-Meteo marine/tide fetch for default venue on mount (Area 2 default)
   useEffect(() => {
     void validateAndAdjustPlacement({
       format: 'W2',
@@ -687,6 +703,7 @@ export default function App() {
       showNudgeToast: false,
       resetRaceIfAdjusted: true,
       weatherSnapshot: DEFAULT_WEATHER_CONFIG,
+      designatedArea: 2,
     });
 
     let cancelled = false;
@@ -715,9 +732,32 @@ export default function App() {
       startBiasDeg: number;
       venue: VenueConfig;
       weather: WeatherConfig;
+      sanPedroAreaMode: SanPedroAreaMode;
     }) => {
       userModifiedWeatherRef.current = true;
       setBeatLengthOverride(undefined);
+
+      const nearSanPedro = isNearSanPedro(
+        params.venue.originLat,
+        params.venue.originLon
+      );
+      const designatedArea = nearSanPedro
+        ? resolveSanPedroActiveArea({
+            mode: params.sanPedroAreaMode,
+            format: params.format,
+            targetDurationMinutes: params.targetDurationMinutes,
+            windSpeedKts: params.weather.windSpeedKts,
+            currentSpeedKts: params.weather.currentSpeedKts,
+          })
+        : null;
+      const targetVenue =
+        nearSanPedro && designatedArea
+          ? (() => {
+              const c = getSanPedroAreaCenter(designatedArea);
+              return { ...params.venue, originLat: c.lat, originLon: c.lon };
+            })()
+          : params.venue;
+
       const nextCourse = buildCourse({
         format: params.format,
         axisDeg: params.weather.windDir,
@@ -729,11 +769,12 @@ export default function App() {
       const wind0 = getWindAt(SIM_START_TIME, params.weather);
       const fresh = createInitialPlayerState(wind0, nextCourse);
 
+      setSanPedroAreaMode(params.sanPedroAreaMode);
       setCourseFormat(params.format);
       setAutoScaleToWind(params.autoScaleToWind);
       setTargetDurationMinutes(params.targetDurationMinutes);
       setStartBiasDeg(params.startBiasDeg);
-      setVenue(params.venue);
+      setVenue(targetVenue);
       setWeather(params.weather);
 
       historyRef.current.clear();
@@ -755,11 +796,12 @@ export default function App() {
         startBiasDeg: params.startBiasDeg,
         windSpeedKts: params.weather.windSpeedKts,
         axisDeg: params.weather.windDir,
-        originLat: params.venue.originLat,
-        originLon: params.venue.originLon,
+        originLat: targetVenue.originLat,
+        originLon: targetVenue.originLon,
         showNudgeToast: true,
         resetRaceIfAdjusted: true,
         weatherSnapshot: params.weather,
+        designatedArea,
       });
     },
     [validateAndAdjustPlacement]
@@ -769,6 +811,13 @@ export default function App() {
     (lat: number, lon: number) => {
       const roundedLat = Math.round(lat * 100000) / 100000;
       const roundedLon = Math.round(lon * 100000) / 100000;
+      const clickedArea = detectSanPedroRacingArea(roundedLat, roundedLon);
+      if (clickedArea === 1) {
+        setSanPedroAreaMode('area1');
+      } else if (clickedArea === 2) {
+        setSanPedroAreaMode('area2');
+      }
+
       setBeatLengthOverride(undefined);
       setVenue((prev) => ({
         ...prev,
@@ -792,6 +841,73 @@ export default function App() {
         showNudgeToast: true,
         resetRaceIfAdjusted: false,
         weatherSnapshot: weather,
+        designatedArea: clickedArea,
+      });
+    },
+    [
+      autoScaleToWind,
+      courseFormat,
+      startBiasDeg,
+      targetDurationMinutes,
+      validateAndAdjustPlacement,
+      weather,
+    ]
+  );
+
+  const handleChangeSanPedroAreaMode = useCallback(
+    (nextMode: SanPedroAreaMode) => {
+      setSanPedroAreaMode(nextMode);
+      const targetArea = resolveSanPedroActiveArea({
+        mode: nextMode,
+        format: courseFormat,
+        targetDurationMinutes,
+        windSpeedKts: weather.windSpeedKts,
+        currentSpeedKts: weather.currentSpeedKts,
+      });
+      const center = getSanPedroAreaCenter(targetArea);
+
+      setBeatLengthOverride(undefined);
+      const nextCourse = buildCourse({
+        format: courseFormat,
+        axisDeg: weather.windDir,
+        startBiasDeg,
+        autoScaleToWind,
+        targetDurationMinutes,
+        windSpeedKts: weather.windSpeedKts,
+      });
+      const wind0 = getWindAt(SIM_START_TIME, weather);
+      const fresh = createInitialPlayerState(wind0, nextCourse);
+
+      setVenue((prev) => ({
+        ...prev,
+        originLat: center.lat,
+        originLon: center.lon,
+      }));
+      historyRef.current.clear();
+      historyRef.current.set(0, fresh);
+      raceTimeRef.current = SIM_START_TIME;
+      playerRef.current = fresh;
+      setRaceTime(SIM_START_TIME);
+      setPlayer(fresh);
+      setSelectedBoatId(null);
+      setFollowedBoatId('player');
+      setToggles((prev) => ({ ...prev, followMyBoat: true }));
+      setIsPlaying(true);
+      setCameraResetSignal((n) => n + 1);
+
+      void validateAndAdjustPlacement({
+        format: courseFormat,
+        autoScaleToWind,
+        targetDurationMinutes,
+        startBiasDeg,
+        windSpeedKts: weather.windSpeedKts,
+        axisDeg: weather.windDir,
+        originLat: center.lat,
+        originLon: center.lon,
+        showNudgeToast: true,
+        resetRaceIfAdjusted: true,
+        weatherSnapshot: weather,
+        designatedArea: targetArea,
       });
     },
     [
@@ -808,6 +924,34 @@ export default function App() {
     (nextDuration: TargetRaceDuration) => {
       if (nextDuration === targetDurationMinutes) return;
       setBeatLengthOverride(undefined);
+
+      const nearSanPedro = isNearSanPedro(venue.originLat, venue.originLon);
+      let nextLat = venue.originLat;
+      let nextLon = venue.originLon;
+      let designatedArea: SanPedroActiveArea | null =
+        shoreMeta.sanPedroAreaNumber;
+
+      if (nearSanPedro && sanPedroAreaMode === 'auto') {
+        const autoArea = resolveSanPedroActiveArea({
+          mode: 'auto',
+          format: courseFormat,
+          targetDurationMinutes: nextDuration,
+          windSpeedKts: weather.windSpeedKts,
+          currentSpeedKts: weather.currentSpeedKts,
+        });
+        designatedArea = autoArea;
+        if (autoArea !== shoreMeta.sanPedroAreaNumber) {
+          const c = getSanPedroAreaCenter(autoArea);
+          nextLat = c.lat;
+          nextLon = c.lon;
+          setVenue((prev) => ({
+            ...prev,
+            originLat: nextLat,
+            originLon: nextLon,
+          }));
+        }
+      }
+
       const nextCourse = buildCourse({
         format: courseFormat,
         axisDeg: weather.windDir,
@@ -840,15 +984,18 @@ export default function App() {
         startBiasDeg,
         windSpeedKts: weather.windSpeedKts,
         axisDeg: weather.windDir,
-        originLat: venue.originLat,
-        originLon: venue.originLon,
+        originLat: nextLat,
+        originLon: nextLon,
         showNudgeToast: true,
         resetRaceIfAdjusted: true,
         weatherSnapshot: weather,
+        designatedArea,
       });
     },
     [
       courseFormat,
+      sanPedroAreaMode,
+      shoreMeta.sanPedroAreaNumber,
       startBiasDeg,
       targetDurationMinutes,
       validateAndAdjustPlacement,
@@ -1094,6 +1241,9 @@ export default function App() {
           telemetry={telemetry}
           course={course}
           showCurrentCard={toggles.currentArrows}
+          isSanPedroVenue={isNearSanPedro(venue.originLat, venue.originLon)}
+          sanPedroAreaMode={sanPedroAreaMode}
+          onChangeSanPedroAreaMode={handleChangeSanPedroAreaMode}
           onRetryStart={handleRetryStart}
           onDropBesideLeader={handleDropBesideLeader}
         />
@@ -1189,6 +1339,7 @@ export default function App() {
         startBiasDeg={startBiasDeg}
         venue={venue}
         weather={weather}
+        sanPedroAreaMode={sanPedroAreaMode}
         onApplySetup={handleApplySetup}
         onEnterPlaceOnWater={() => setPlaceOnWaterMode(true)}
       />

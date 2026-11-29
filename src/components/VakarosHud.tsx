@@ -14,12 +14,20 @@ import {
   normalizeSigned180,
   radToDeg,
 } from '../sim/math';
-import { CourseConfig, HudTelemetry, RaceLeg } from '../types/regatta';
+import {
+  CourseConfig,
+  HudTelemetry,
+  RaceLeg,
+  SanPedroAreaMode,
+} from '../types/regatta';
 
 interface VakarosHudProps {
   telemetry: HudTelemetry;
   course: CourseConfig;
   showCurrentCard?: boolean;
+  isSanPedroVenue?: boolean;
+  sanPedroAreaMode?: SanPedroAreaMode;
+  onChangeSanPedroAreaMode?: (mode: SanPedroAreaMode) => void;
   onRetryStart: () => void;
   onDropBesideLeader: () => void;
 }
@@ -42,6 +50,9 @@ export const VakarosHud: React.FC<VakarosHudProps> = ({
   telemetry,
   course,
   showCurrentCard = true,
+  isSanPedroVenue = false,
+  sanPedroAreaMode = 'area2',
+  onChangeSanPedroAreaMode,
   onRetryStart,
   onDropBesideLeader,
 }) => {
@@ -380,6 +391,45 @@ export const VakarosHud: React.FC<VakarosHudProps> = ({
               </span>
             </div>
 
+            {(isSanPedroVenue || course.inSanPedroRacingArea) &&
+              onChangeSanPedroAreaMode && (
+                <div className="pt-1 border-t border-slate-800/70 flex items-center justify-between gap-2">
+                  <span className="text-slate-400 font-medium shrink-0">
+                    San Pedro Area
+                  </span>
+                  <div
+                    role="group"
+                    aria-label="San Pedro racing area selector"
+                    className="flex items-center gap-0.5 p-0.5 rounded-md bg-slate-900/90 border border-slate-700/70"
+                  >
+                    {(
+                      [
+                        { id: 'area2', label: 'Area 2' },
+                        { id: 'area1', label: 'Area 1' },
+                        { id: 'auto', label: 'Auto' },
+                      ] as const
+                    ).map((opt) => {
+                      const active = sanPedroAreaMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => onChangeSanPedroAreaMode(opt.id)}
+                          aria-pressed={active}
+                          className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-rose-500/25 text-rose-200 border border-rose-400/50'
+                              : 'text-slate-400 border border-transparent hover:text-slate-200'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
             <div className="flex items-start justify-between gap-2">
               <span className="text-slate-400 font-medium shrink-0">Clearance</span>
               {course.shoreChecking ? (
@@ -388,17 +438,18 @@ export const VakarosHud: React.FC<VakarosHudProps> = ({
                 </span>
               ) : (() => {
                 if (course.inSanPedroRacingArea) {
+                  const areaNum = course.sanPedroAreaNumber ?? 2;
                   const inBox = course.insideRacingAreaBox !== false;
                   const channelOk = course.outsideTss !== false;
                   const shoreOk =
                     course.minShoreDistMeters == null ||
-                    course.minShoreDistMeters >= 500;
+                    course.minShoreDistMeters >= 40;
                   const shoreLabel =
                     course.minShoreDistMeters != null
                       ? `Min shore / breakwater: ${Math.round(
                           course.minShoreDistMeters
                         )} m`
-                      : 'Shore / breakwater: >= 500 m';
+                      : 'Shore / breakwater: >= 40 m (Water OK)';
                   const tip = [
                     shoreLabel,
                     course.minTssDistMeters != null
@@ -406,15 +457,16 @@ export const VakarosHud: React.FC<VakarosHudProps> = ({
                       : 'Clear of Shipping Channel',
                   ].join(' · ');
 
-                  if (inBox && channelOk) {
+                  if (inBox && channelOk && shoreOk) {
                     return (
                       <div title={tip} className="text-right leading-tight">
-                        <div
-                          className={`font-mono tabular-nums text-[10px] font-semibold ${
-                            shoreOk ? 'text-emerald-400' : 'text-amber-400'
-                          }`}
-                        >
-                          In Racing Area ✓ | Clear of Shipping Channel ✓
+                        <div className="font-mono tabular-nums text-[10px] font-semibold text-emerald-400">
+                          {areaNum === 1
+                            ? 'In Racing Area 1 ✓ (Shore Override)'
+                            : 'In Racing Area 2 ✓'}
+                        </div>
+                        <div className="font-mono tabular-nums text-[10px] font-semibold text-emerald-400 mt-0.5">
+                          Clear of Shipping Channel ✓
                         </div>
                         <div className="font-mono tabular-nums text-[10px] text-slate-400 mt-0.5">
                           {shoreLabel}
@@ -428,7 +480,9 @@ export const VakarosHud: React.FC<VakarosHudProps> = ({
                       <div className="font-mono tabular-nums text-[10px] font-semibold text-amber-400">
                         {!channelOk
                           ? 'In/Near Shipping Channel'
-                          : 'Outside Racing Area Bounds'}
+                          : !shoreOk
+                          ? 'Too Close to Shore/Breakwater (< 40m)'
+                          : `Outside Racing Area ${areaNum} Bounds`}
                       </div>
                       <div className="font-mono tabular-nums text-[10px] text-slate-400 mt-0.5">
                         {shoreLabel}

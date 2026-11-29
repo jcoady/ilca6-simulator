@@ -26,8 +26,8 @@ export interface FetchedWeatherSummary {
 
 export const DEFAULT_VENUE: VenueConfig = {
   name: 'San Pedro 2026-07-23 (LA28 Venue)',
-  originLat: 33.6917,
-  originLon: -118.2667,
+  originLat: 33.6792,
+  originLon: -118.2696,
   date: '2026-07-23',
   hour: 16,
   minute: 54,
@@ -35,8 +35,8 @@ export const DEFAULT_VENUE: VenueConfig = {
 
 export const SAN_PEDRO_2026_VENUE: VenueConfig = {
   name: 'San Pedro 2026-07-23 (LA28 Venue)',
-  originLat: 33.6917,
-  originLon: -118.2667,
+  originLat: 33.6792,
+  originLon: -118.2696,
   date: '2026-07-23',
   hour: 16,
   minute: 54,

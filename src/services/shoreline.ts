@@ -1,41 +1,143 @@
 import { buildCourse, BuildCourseOptions, getCourseClearancePoints } from '../sim/course';
 import { latLonToMeters, metersToLatLon } from '../sim/math';
-import { CourseConfig, Point2D, ShippingZoneGeo } from '../types/regatta';
+import {
+  CourseConfig,
+  CourseFormat,
+  Point2D,
+  SanPedroActiveArea,
+  SanPedroAreaMode,
+  ShippingZoneGeo,
+  TargetRaceDuration,
+} from '../types/regatta';
 
 export const SHORE_BUFFER_METERS = 1000;
-export const SAN_PEDRO_SHORE_BUFFER_METERS = 500;
+export const DESIGNATED_RACING_AREA_SHORE_BUFFER_METERS = 40;
 export const TSS_BUFFER_METERS = 250;
-export const SAN_PEDRO_TSS_BUFFER_METERS = 80;
+export const SAN_PEDRO_TSS_BUFFER_METERS = 60;
 const OVERPASS_URL = 'https://overpass-api.de/api/interpreter';
 const OVERPASS_RADIUS_M = 12000;
 const OVERPASS_TIMEOUT_MS = 10500;
 const CACHE_REUSE_RADIUS_M = 2000;
 
 /**
- * Official ILCA NA / Los Angeles Harbor Area Racing Chart Box
- * 33° 41.0' N (33.6833°) to 33° 42.0' N (33.7000°)
- * 118° 17.0' W (-118.2833°) to 118° 15.05' W (-118.2508°)
+ * CBYC / LAYC Los Angeles Harbor RACING AREA 1 (Inner Harbor — inside San Pedro Breakwater)
  */
-export const SAN_PEDRO_RACING_AREA = {
-  minLat: 33.6833,
-  maxLat: 33.7,
-  minLon: -118.2833,
-  maxLon: -118.2508,
-  centerLat: 33.6917,
-  centerLon: -118.2667,
+export const SAN_PEDRO_RACING_AREA_1 = {
+  id: 1 as SanPedroActiveArea,
+  label: 'RACING AREA 1',
+  centerLat: 33.71,
+  centerLon: -118.267,
+  polygon: [
+    { lat: 33.7142, lon: -118.2808 },
+    { lat: 33.7142, lon: -118.26 },
+    { lat: 33.7075, lon: -118.2533 },
+    { lat: 33.705, lon: -118.2675 },
+    { lat: 33.7075, lon: -118.2758 },
+  ],
 } as const;
+
+/**
+ * CBYC / LAYC Los Angeles Harbor RACING AREA 2 (Outer Harbor — outside San Pedro Breakwater)
+ */
+export const SAN_PEDRO_RACING_AREA_2 = {
+  id: 2 as SanPedroActiveArea,
+  label: 'RACING AREA 2',
+  minLat: 33.6583,
+  maxLat: 33.7,
+  minLon: -118.2892,
+  maxLon: -118.25,
+  centerLat: 33.6792,
+  centerLon: -118.2696,
+  polygon: [
+    { lat: 33.7, lon: -118.2892 },
+    { lat: 33.7, lon: -118.25 },
+    { lat: 33.6583, lon: -118.25 },
+    { lat: 33.6583, lon: -118.2892 },
+  ],
+  subCircles: [
+    { label: 'SF-2A', lat: 33.6915, lon: -118.2795, radiusM: 900 },
+    { label: 'SF-2B', lat: 33.6915, lon: -118.26, radiusM: 900 },
+  ],
+} as const;
+
+export const SAN_PEDRO_RACING_AREA = SAN_PEDRO_RACING_AREA_2;
+
+export function isNearSanPedro(lat: number, lon: number): boolean {
+  return lat >= 33.58 && lat <= 33.76 && lon >= -118.36 && lon <= -118.12;
+}
+
+export function isPointInGeoPolygon(
+  lat: number,
+  lon: number,
+  poly: readonly { lat: number; lon: number }[]
+): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].lon;
+    const yi = poly[i].lat;
+    const xj = poly[j].lon;
+    const yj = poly[j].lat;
+    const intersect =
+      yi > lat !== yj > lat &&
+      lon < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+export function detectSanPedroRacingArea(
+  lat: number,
+  lon: number
+): SanPedroActiveArea | null {
+  if (isPointInGeoPolygon(lat, lon, SAN_PEDRO_RACING_AREA_1.polygon)) {
+    return 1;
+  }
+  if (isPointInGeoPolygon(lat, lon, SAN_PEDRO_RACING_AREA_2.polygon)) {
+    return 2;
+  }
+  return null;
+}
+
+export function getSanPedroAreaCenter(area: SanPedroActiveArea): {
+  lat: number;
+  lon: number;
+} {
+  return area === 1
+    ? {
+        lat: SAN_PEDRO_RACING_AREA_1.centerLat,
+        lon: SAN_PEDRO_RACING_AREA_1.centerLon,
+      }
+    : {
+        lat: SAN_PEDRO_RACING_AREA_2.centerLat,
+        lon: SAN_PEDRO_RACING_AREA_2.centerLon,
+      };
+}
+
+export function resolveSanPedroActiveArea(params: {
+  mode: SanPedroAreaMode;
+  format: CourseFormat;
+  targetDurationMinutes: TargetRaceDuration;
+  windSpeedKts: number;
+  currentSpeedKts: number;
+}): SanPedroActiveArea {
+  if (params.mode === 'area1') return 1;
+  if (params.mode === 'area2') return 2;
+  // Auto mode: Area 1 for LA28 Sprint / Short <20m OR light wind (<=7 kts) + strong outer current (>=0.5 kts)
+  if (
+    params.format === 'LA28_SPRINT' ||
+    params.targetDurationMinutes === 15 ||
+    (params.windSpeedKts <= 7 && params.currentSpeedKts >= 0.5)
+  ) {
+    return 1;
+  }
+  return 2;
+}
 
 export function isInSanPedroRacingArea(
   lat: number,
-  lon: number,
-  padDeg: number = 0.002
+  lon: number
 ): boolean {
-  return (
-    lat >= SAN_PEDRO_RACING_AREA.minLat - padDeg &&
-    lat <= SAN_PEDRO_RACING_AREA.maxLat + padDeg &&
-    lon >= SAN_PEDRO_RACING_AREA.minLon - padDeg &&
-    lon <= SAN_PEDRO_RACING_AREA.maxLon + padDeg
-  );
+  return detectSanPedroRacingArea(lat, lon) !== null;
 }
 
 const TSS_SEAMARK_TYPES = new Set([
@@ -161,6 +263,7 @@ export interface SolvedCoursePlacement {
   minTssDistMeters: number | null;
   outsideTss: boolean;
   inSanPedroRacingArea: boolean;
+  sanPedroAreaNumber: SanPedroActiveArea | null;
   insideRacingAreaBox: boolean;
   nudgedMeters: number;
   beatSteppedDown: boolean;
@@ -615,6 +718,16 @@ function isPointOnWaterSideCoastline(
   return (px - bestCx) * -dy + (py - bestCy) * dx >= 0;
 }
 
+interface LocalRacingAreaPoly {
+  points: Point2D[];
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  centerX: number;
+  centerY: number;
+}
+
 function evaluateCandidateClearance(
   basePoints: Point2D[],
   dx: number,
@@ -626,7 +739,7 @@ function evaluateCandidateClearance(
   originLon: number,
   shoreBufferMeters: number,
   tssBufferMeters: number,
-  racingBox?: { minX: number; maxX: number; minY: number; maxY: number },
+  racingAreaPoly?: LocalRacingAreaPoly,
   checkMapWater?: MapWaterChecker
 ): {
   minDist: number;
@@ -641,15 +754,16 @@ function evaluateCandidateClearance(
   let outsideTss = true;
   let insideBox = true;
 
-  if (racingBox) {
+  if (racingAreaPoly) {
     for (let i = 0; i < basePoints.length; i++) {
       const px = basePoints[i].x + dx;
       const py = basePoints[i].y + dy;
       if (
-        px < racingBox.minX ||
-        px > racingBox.maxX ||
-        py < racingBox.minY ||
-        py > racingBox.maxY
+        px < racingAreaPoly.minX ||
+        px > racingAreaPoly.maxX ||
+        py < racingAreaPoly.minY ||
+        py > racingAreaPoly.maxY ||
+        !isPointInPolygon(px, py, racingAreaPoly.points)
       ) {
         insideBox = false;
         break;
@@ -812,6 +926,7 @@ export function solveCourseWithShoreClearance(params: {
   shippingZones?: ShippingZoneGeo[];
   overpassOk?: boolean;
   checkMapWater?: MapWaterChecker;
+  designatedArea?: SanPedroActiveArea | null;
 }): SolvedCoursePlacement {
   const {
     courseOptions,
@@ -821,13 +936,21 @@ export function solveCourseWithShoreClearance(params: {
     shippingZones = BUILTIN_SHIPPING_ZONES,
     overpassOk = false,
     checkMapWater,
+    designatedArea,
   } = params;
 
-  const inSanPedroBox = isInSanPedroRacingArea(originLat, originLon);
-  const shoreBuffer = inSanPedroBox
-    ? SAN_PEDRO_SHORE_BUFFER_METERS
+  const activeAreaNum: SanPedroActiveArea | null =
+    designatedArea === 1 || designatedArea === 2
+      ? designatedArea
+      : detectSanPedroRacingArea(originLat, originLon);
+  const inDesignatedArea = activeAreaNum !== null;
+
+  // Inside a designated Racing Area (Area 1 or Area 2), override the 1,000m shore/breakwater
+  // rule so the solver keeps the course inside the official Racing Area while remaining on water (>= 40m from shore/breakwater).
+  const shoreBuffer = inDesignatedArea
+    ? DESIGNATED_RACING_AREA_SHORE_BUFFER_METERS
     : SHORE_BUFFER_METERS;
-  const tssBuffer = inSanPedroBox
+  const tssBuffer = inDesignatedArea
     ? SAN_PEDRO_TSS_BUFFER_METERS
     : TSS_BUFFER_METERS;
 
@@ -844,28 +967,45 @@ export function solveCourseWithShoreClearance(params: {
     originLon
   );
 
-  const racingBox = inSanPedroBox
+  const racingAreaPoly: LocalRacingAreaPoly | undefined = inDesignatedArea
     ? (() => {
-        const sw = latLonToMeters(
-          SAN_PEDRO_RACING_AREA.minLat,
-          SAN_PEDRO_RACING_AREA.minLon,
-          originLat,
-          originLon
+        const geoPoly =
+          activeAreaNum === 1
+            ? SAN_PEDRO_RACING_AREA_1.polygon
+            : SAN_PEDRO_RACING_AREA_2.polygon;
+        const pts = geoPoly.map((p) =>
+          latLonToMeters(p.lat, p.lon, originLat, originLon)
         );
-        const ne = latLonToMeters(
-          SAN_PEDRO_RACING_AREA.maxLat,
-          SAN_PEDRO_RACING_AREA.maxLon,
-          originLat,
-          originLon
-        );
-        return { minX: sw.x, maxX: ne.x, minY: sw.y, maxY: ne.y };
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
+        let sumX = 0;
+        let sumY = 0;
+        for (const p of pts) {
+          if (p.x < minX) minX = p.x;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.y > maxY) maxY = p.y;
+          sumX += p.x;
+          sumY += p.y;
+        }
+        return {
+          points: pts,
+          minX,
+          maxX,
+          minY,
+          maxY,
+          centerX: sumX / pts.length,
+          centerY: sumY / pts.length,
+        };
       })()
     : undefined;
 
   const initialCourse = buildCourse(courseOptions);
 
   if (
-    !inSanPedroBox &&
+    !inDesignatedArea &&
     segments.length === 0 &&
     localShipping.length === 0 &&
     !checkMapWater
@@ -878,6 +1018,7 @@ export function solveCourseWithShoreClearance(params: {
         minTssDistMeters: null,
         outsideTss: true,
         inSanPedroRacingArea: false,
+        sanPedroAreaNumber: null,
         insideRacingAreaBox: true,
         shoreNudgedMeters: 0,
       },
@@ -887,19 +1028,22 @@ export function solveCourseWithShoreClearance(params: {
       minTssDistMeters: null,
       outsideTss: true,
       inSanPedroRacingArea: false,
+      sanPedroAreaNumber: null,
       insideRacingAreaBox: true,
       nudgedMeters: 0,
       beatSteppedDown: false,
     };
   }
 
-  // Beat lengths to test: full configured length first, then step down to 350m min if needed
+  // Beat lengths to test: full configured length first, then step down if needed
+  // Inside Area 1 (Inner Harbor), allow stepping down to 250m so courses fit cleanly inside the basin
+  const minBeatFloor = activeAreaNum === 1 ? 250 : 350;
   const beatLengths: number[] = [initialCourse.beatLength];
-  for (let b = initialCourse.beatLength - 50; b > 350; b -= 50) {
+  for (let b = initialCourse.beatLength - 50; b > minBeatFloor; b -= 50) {
     beatLengths.push(b);
   }
-  if (initialCourse.beatLength > 350) {
-    beatLengths.push(350);
+  if (initialCourse.beatLength > minBeatFloor) {
+    beatLengths.push(minBeatFloor);
   }
 
   let fallbackBest: {
@@ -934,7 +1078,7 @@ export function solveCourseWithShoreClearance(params: {
       originLon,
       shoreBuffer,
       tssBuffer,
-      racingBox,
+      racingAreaPoly,
       checkMapWater
     );
 
@@ -960,7 +1104,8 @@ export function solveCourseWithShoreClearance(params: {
           minShoreDistMeters: reportedDist,
           minTssDistMeters: reportedTssDist,
           outsideTss: true,
-          inSanPedroRacingArea: inSanPedroBox,
+          inSanPedroRacingArea: inDesignatedArea,
+          sanPedroAreaNumber: activeAreaNum,
           insideRacingAreaBox: true,
           shoreNudgedMeters: 0,
         },
@@ -969,7 +1114,8 @@ export function solveCourseWithShoreClearance(params: {
         minShoreDistMeters: reportedDist,
         minTssDistMeters: reportedTssDist,
         outsideTss: true,
-        inSanPedroRacingArea: inSanPedroBox,
+        inSanPedroRacingArea: inDesignatedArea,
+        sanPedroAreaNumber: activeAreaNum,
         insideRacingAreaBox: true,
         nudgedMeters: 0,
         beatSteppedDown: bIdx > 0,
@@ -990,30 +1136,36 @@ export function solveCourseWithShoreClearance(params: {
       };
     }
 
-    if (inSanPedroBox && racingBox) {
-      // Constrained search strictly inside the San Pedro Racing Area box
+    if (inDesignatedArea && racingAreaPoly) {
+      // Constrained search strictly inside the active San Pedro Racing Area polygon
       let cMinX = Infinity;
       let cMaxX = -Infinity;
       let cMinY = Infinity;
       let cMaxY = -Infinity;
+      let cSumX = 0;
+      let cSumY = 0;
       for (const p of basePoints) {
         if (p.x < cMinX) cMinX = p.x;
         if (p.x > cMaxX) cMaxX = p.x;
         if (p.y < cMinY) cMinY = p.y;
         if (p.y > cMaxY) cMaxY = p.y;
+        cSumX += p.x;
+        cSumY += p.y;
       }
+      const cCenterX = cSumX / basePoints.length;
+      const cCenterY = cSumY / basePoints.length;
 
       const inset = 12;
-      const dxMin = racingBox.minX + inset - cMinX;
-      const dxMax = racingBox.maxX - inset - cMaxX;
-      const dyMin = racingBox.minY + inset - cMinY;
-      const dyMax = racingBox.maxY - inset - cMaxY;
+      const dxMin = racingAreaPoly.minX + inset - cMinX;
+      const dxMax = racingAreaPoly.maxX - inset - cMaxX;
+      const dyMin = racingAreaPoly.minY + inset - cMinY;
+      const dyMax = racingAreaPoly.maxY - inset - cMaxY;
 
       if (dxMin <= dxMax && dyMin <= dyMax) {
-        const centerDx = (dxMin + dxMax) * 0.5;
-        const centerDy = (dyMin + dyMax) * 0.5;
+        const idealDx = racingAreaPoly.centerX - cCenterX;
+        const idealDy = racingAreaPoly.centerY - cCenterY;
         const candidates: { dx: number; dy: number; distCenter: number }[] = [];
-        const steps = 8;
+        const steps = 12;
         for (let ix = 0; ix <= steps; ix++) {
           const dx = dxMin + ((dxMax - dxMin) * ix) / steps;
           for (let iy = 0; iy <= steps; iy++) {
@@ -1021,7 +1173,7 @@ export function solveCourseWithShoreClearance(params: {
             candidates.push({
               dx,
               dy,
-              distCenter: Math.hypot(dx - centerDx, dy - centerDy),
+              distCenter: Math.hypot(dx - idealDx, dy - idealDy),
             });
           }
         }
@@ -1046,7 +1198,7 @@ export function solveCourseWithShoreClearance(params: {
             originLon,
             shoreBuffer,
             tssBuffer,
-            racingBox,
+            racingAreaPoly,
             checkMapWater
           );
 
@@ -1071,7 +1223,6 @@ export function solveCourseWithShoreClearance(params: {
             (segments.length === 0 || evalRes.minDist >= shoreBuffer);
 
           if (passes) {
-            // Prefer centered placement inside the Racing Area box with healthy shore clearance
             bestInside = {
               dx: cand.dx,
               dy: cand.dy,
@@ -1108,6 +1259,7 @@ export function solveCourseWithShoreClearance(params: {
               minTssDistMeters: reportedTssDist,
               outsideTss: true,
               inSanPedroRacingArea: true,
+              sanPedroAreaNumber: activeAreaNum,
               insideRacingAreaBox: true,
               shoreNudgedMeters: nudgedMeters,
             },
@@ -1117,13 +1269,14 @@ export function solveCourseWithShoreClearance(params: {
             minTssDistMeters: reportedTssDist,
             outsideTss: true,
             inSanPedroRacingArea: true,
+            sanPedroAreaNumber: activeAreaNum,
             insideRacingAreaBox: true,
             nudgedMeters,
             beatSteppedDown: bIdx > 0,
           };
         }
       }
-      // If this beat length didn't fit inside the Racing Area box, step down beat length
+      // If this beat length didn't fit inside the designated Racing Area polygon, step down beat length
       continue;
     }
 
@@ -1211,6 +1364,7 @@ export function solveCourseWithShoreClearance(params: {
             minTssDistMeters: reportedTssDist,
             outsideTss: true,
             inSanPedroRacingArea: false,
+            sanPedroAreaNumber: null,
             insideRacingAreaBox: true,
             shoreNudgedMeters: nudgedMeters,
           },
@@ -1220,6 +1374,7 @@ export function solveCourseWithShoreClearance(params: {
           minTssDistMeters: reportedTssDist,
           outsideTss: true,
           inSanPedroRacingArea: false,
+          sanPedroAreaNumber: null,
           insideRacingAreaBox: true,
           nudgedMeters,
           beatSteppedDown: bIdx > 0,
@@ -1258,7 +1413,8 @@ export function solveCourseWithShoreClearance(params: {
       minShoreDistMeters: reportedDist,
       minTssDistMeters: reportedTssDist,
       outsideTss: best.outsideTss,
-      inSanPedroRacingArea: inSanPedroBox,
+      inSanPedroRacingArea: inDesignatedArea,
+      sanPedroAreaNumber: activeAreaNum,
       insideRacingAreaBox: best.insideBox,
       shoreNudgedMeters: nudgedMeters,
     },
@@ -1267,7 +1423,8 @@ export function solveCourseWithShoreClearance(params: {
     minShoreDistMeters: reportedDist,
     minTssDistMeters: reportedTssDist,
     outsideTss: best.outsideTss,
-    inSanPedroRacingArea: inSanPedroBox,
+    inSanPedroRacingArea: inDesignatedArea,
+    sanPedroAreaNumber: activeAreaNum,
     insideRacingAreaBox: best.insideBox,
     nudgedMeters,
     beatSteppedDown: best.beatSteppedDown,

@@ -14,6 +14,9 @@ export type CourseFormat =
 
 export type TargetRaceDuration = 15 | 30 | 48;
 
+export type SanPedroAreaMode = 'area2' | 'area1' | 'auto';
+export type SanPedroActiveArea = 1 | 2;
+
 export type PlaybackSpeed = 1 | 2 | 5 | 10;
 
 export type CourseStepKind =
@@ -127,6 +130,7 @@ export interface CourseConfig {
   minTssDistMeters?: number | null;
   outsideTss?: boolean;
   inSanPedroRacingArea?: boolean;
+  sanPedroAreaNumber?: SanPedroActiveArea | null;
   insideRacingAreaBox?: boolean;
   shoreNudgedMeters?: number;
   shoreChecking?: boolean;

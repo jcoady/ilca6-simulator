@@ -25,7 +25,13 @@ import {
 } from '../services/openMeteo';
 import { calculateBeatLengthForTargetDuration } from '../sim/course';
 import {
+  getSanPedroAreaCenter,
+  isNearSanPedro,
+  resolveSanPedroActiveArea,
+} from '../services/shoreline';
+import {
   CourseFormat,
+  SanPedroAreaMode,
   TargetRaceDuration,
   VenueConfig,
   WeatherConfig,
@@ -40,6 +46,7 @@ interface CourseWeatherDrawerProps {
   startBiasDeg: number;
   venue: VenueConfig;
   weather: WeatherConfig;
+  sanPedroAreaMode: SanPedroAreaMode;
   onApplySetup: (params: {
     format: CourseFormat;
     autoScaleToWind: boolean;
@@ -47,6 +54,7 @@ interface CourseWeatherDrawerProps {
     startBiasDeg: number;
     venue: VenueConfig;
     weather: WeatherConfig;
+    sanPedroAreaMode: SanPedroAreaMode;
   }) => void;
   onEnterPlaceOnWater: () => void;
 }
@@ -112,6 +120,7 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
   startBiasDeg,
   venue,
   weather,
+  sanPedroAreaMode,
   onApplySetup,
   onEnterPlaceOnWater,
 }) => {
@@ -123,6 +132,8 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
   const [draftBias, setDraftBias] = useState<number>(startBiasDeg);
   const [draftVenue, setDraftVenue] = useState<VenueConfig>(venue);
   const [draftWeather, setDraftWeather] = useState<WeatherConfig>(weather);
+  const [draftAreaMode, setDraftAreaMode] =
+    useState<SanPedroAreaMode>(sanPedroAreaMode);
 
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [searchResults, setSearchResults] = useState<GeocodingResult[]>([]);
@@ -139,6 +150,7 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
       setDraftBias(startBiasDeg);
       setDraftVenue(venue);
       setDraftWeather(weather);
+      setDraftAreaMode(sanPedroAreaMode);
       setStatusNote(null);
     }
   }, [
@@ -149,6 +161,7 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
     startBiasDeg,
     venue,
     weather,
+    sanPedroAreaMode,
   ]);
 
   if (!isOpen) return null;
@@ -202,19 +215,45 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
     }
 
     if (autoApply) {
+      const finalVenue = isNearSanPedro(targetVenue.originLat, targetVenue.originLon)
+        ? (() => {
+            const area = resolveSanPedroActiveArea({
+              mode: draftAreaMode,
+              format: formatOverride ?? draftFormat,
+              targetDurationMinutes: durationOverride ?? draftDuration,
+              windSpeedKts: summary.weather.windSpeedKts,
+              currentSpeedKts: summary.weather.currentSpeedKts,
+            });
+            const center = getSanPedroAreaCenter(area);
+            return { ...targetVenue, originLat: center.lat, originLon: center.lon };
+          })()
+        : targetVenue;
       onApplySetup({
         format: formatOverride ?? draftFormat,
         autoScaleToWind: draftAutoScale,
         targetDurationMinutes: durationOverride ?? draftDuration,
         startBiasDeg: draftBias,
-        venue: targetVenue,
+        venue: finalVenue,
         weather: summary.weather,
+        sanPedroAreaMode: draftAreaMode,
       });
     }
   };
 
   const handleSanPedroPreset = async () => {
-    const nextVenue = { ...SAN_PEDRO_2026_VENUE };
+    const area = resolveSanPedroActiveArea({
+      mode: draftAreaMode,
+      format: draftFormat,
+      targetDurationMinutes: draftDuration,
+      windSpeedKts: SAN_PEDRO_OFFLINE_FALLBACK.windSpeedKts,
+      currentSpeedKts: SAN_PEDRO_OFFLINE_FALLBACK.currentSpeedKts,
+    });
+    const center = getSanPedroAreaCenter(area);
+    const nextVenue = {
+      ...SAN_PEDRO_2026_VENUE,
+      originLat: center.lat,
+      originLon: center.lon,
+    };
     setDraftVenue(nextVenue);
     setSearchResults([]);
     await handleFetchWeather(nextVenue, SAN_PEDRO_OFFLINE_FALLBACK, true);
@@ -454,6 +493,81 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
                 <Crosshair className="w-3.5 h-3.5 shrink-0" />
                 <span>Place Course on Water</span>
               </button>
+
+              {/* San Pedro Area 1 / Area 2 / Auto Selector */}
+              {isNearSanPedro(draftVenue.originLat, draftVenue.originLon) && (() => {
+                const resolvedArea = resolveSanPedroActiveArea({
+                  mode: draftAreaMode,
+                  format: draftFormat,
+                  targetDurationMinutes: draftDuration,
+                  windSpeedKts: draftWeather.windSpeedKts,
+                  currentSpeedKts: draftWeather.currentSpeedKts,
+                });
+                const areaOpts: {
+                  id: SanPedroAreaMode;
+                  label: string;
+                  sub: string;
+                }[] = [
+                  { id: 'area2', label: 'Area 2 (Outer)', sub: 'Default · Open bay' },
+                  { id: 'area1', label: 'Area 1 (Inner)', sub: 'Inside breakwater' },
+                  {
+                    id: 'auto',
+                    label: 'Auto',
+                    sub: `Uses Area ${resolvedArea}`,
+                  },
+                ];
+                return (
+                  <div className="p-2.5 rounded-xl bg-slate-900/65 border border-slate-800 space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-semibold text-slate-200">
+                        San Pedro Racing Area
+                      </span>
+                      <span className="font-mono text-[10px] text-rose-300">
+                        RACING AREA {resolvedArea}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {areaOpts.map((opt) => {
+                        const active = draftAreaMode === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              setDraftAreaMode(opt.id);
+                              const nextArea = resolveSanPedroActiveArea({
+                                mode: opt.id,
+                                format: draftFormat,
+                                targetDurationMinutes: draftDuration,
+                                windSpeedKts: draftWeather.windSpeedKts,
+                                currentSpeedKts: draftWeather.currentSpeedKts,
+                              });
+                              const center = getSanPedroAreaCenter(nextArea);
+                              setDraftVenue((v) => ({
+                                ...v,
+                                originLat: center.lat,
+                                originLon: center.lon,
+                              }));
+                            }}
+                            className={`px-2 py-1.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-rose-500/20 border-rose-400/60 text-slate-100'
+                                : 'bg-[#060b14]/80 border-slate-800 text-slate-300 hover:border-slate-700 hover:bg-slate-800/60'
+                            }`}
+                          >
+                            <div className="font-mono text-[11px] font-bold leading-tight">
+                              {opt.label}
+                            </div>
+                            <div className="text-[9.5px] text-slate-400 mt-0.5 truncate">
+                              {opt.sub}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Location Search & Date/Hour Picker */}
@@ -774,13 +888,34 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
             <button
               type="button"
               onClick={() => {
+                const finalVenue = isNearSanPedro(
+                  draftVenue.originLat,
+                  draftVenue.originLon
+                )
+                  ? (() => {
+                      const area = resolveSanPedroActiveArea({
+                        mode: draftAreaMode,
+                        format: draftFormat,
+                        targetDurationMinutes: draftDuration,
+                        windSpeedKts: draftWeather.windSpeedKts,
+                        currentSpeedKts: draftWeather.currentSpeedKts,
+                      });
+                      const center = getSanPedroAreaCenter(area);
+                      return {
+                        ...draftVenue,
+                        originLat: center.lat,
+                        originLon: center.lon,
+                      };
+                    })()
+                  : draftVenue;
                 onApplySetup({
                   format: draftFormat,
                   autoScaleToWind: draftAutoScale,
                   targetDurationMinutes: draftDuration,
                   startBiasDeg: draftBias,
-                  venue: draftVenue,
+                  venue: finalVenue,
                   weather: draftWeather,
+                  sanPedroAreaMode: draftAreaMode,
                 });
                 onClose();
               }}

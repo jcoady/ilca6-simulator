@@ -11,6 +11,7 @@ import {
   CurrentState,
   PlayerBoatState,
   Point2D,
+  SanPedroActiveArea,
   ShippingZoneGeo,
   ToggleSettings,
   TopBoatBadge,
@@ -29,7 +30,11 @@ import {
   isPointInDirtyAirCone,
 } from '../sim/physics';
 import { getOptimalDownwindTwa, getOptimalUpwindTwa } from '../sim/polar';
-import { SAN_PEDRO_RACING_AREA } from '../services/shoreline';
+import {
+  isNearSanPedro,
+  SAN_PEDRO_RACING_AREA_1,
+  SAN_PEDRO_RACING_AREA_2,
+} from '../services/shoreline';
 import { RegattaMapHandle } from './RegattaMapLayer';
 
 interface CameraState {
@@ -422,12 +427,13 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
     // 2. Grid
     draw100mGrid(ctx, minWX, maxWX, minWY, maxWY, toScreenX, toScreenY, cam.zoom, useTransparentBg);
 
-    // 2a. Official San Pedro RACING AREA rectangle (subtle red dashed border, toggled by Racing Area button)
+    // 2a. Official San Pedro RACING AREA 1 & RACING AREA 2 (dashed red zones, toggled by Racing Area button)
     if (s.toggles.racingArea) {
       drawRacingAreaBox(
         ctx,
         s.originLat,
         s.originLon,
+        s.course.sanPedroAreaNumber ?? null,
         minWX,
         maxWX,
         minWY,
@@ -698,6 +704,7 @@ function drawRacingAreaBox(
   ctx: CanvasRenderingContext2D,
   originLat: number,
   originLon: number,
+  activeAreaNum: SanPedroActiveArea | null,
   minWX: number,
   maxWX: number,
   minWY: number,
@@ -706,52 +713,113 @@ function drawRacingAreaBox(
   toScreenY: (y: number) => number,
   zoom: number
 ) {
-  const sw = latLonToMeters(
-    SAN_PEDRO_RACING_AREA.minLat,
-    SAN_PEDRO_RACING_AREA.minLon,
-    originLat,
-    originLon
-  );
-  const ne = latLonToMeters(
-    SAN_PEDRO_RACING_AREA.maxLat,
-    SAN_PEDRO_RACING_AREA.maxLon,
-    originLat,
-    originLon
-  );
+  if (!isNearSanPedro(originLat, originLon)) return;
 
-  // Skip when viewing distant venues (e.g., Palma)
-  if (Math.abs(sw.x) > 60000 || Math.abs(sw.y) > 60000) return;
-  if (ne.x < minWX || sw.x > maxWX || ne.y < minWY || sw.y > maxWY) return;
-
-  const left = toScreenX(sw.x);
-  const right = toScreenX(ne.x);
-  const top = toScreenY(ne.y);
-  const bottom = toScreenY(sw.y);
-  const rectW = right - left;
-  const rectH = bottom - top;
-
-  ctx.save();
-  ctx.fillStyle = 'rgba(239, 68, 68, 0.03)';
-  ctx.fillRect(left, top, rectW, rectH);
-
-  ctx.setLineDash([10, 7]);
-  ctx.lineWidth = 1.6;
-  ctx.strokeStyle = 'rgba(248, 113, 113, 0.65)';
-  ctx.strokeRect(left, top, rectW, rectH);
-
-  if (zoom >= 0.03) {
-    const labelSx = (left + right) * 0.5;
-    const labelSy = top + 14;
-    if (
-      labelSx >= -120 &&
-      labelSx <= ctx.canvas.width + 120 &&
-      labelSy >= -40 &&
-      labelSy <= ctx.canvas.height + 40
-    ) {
-      drawZoneBadge(ctx, labelSx, labelSy, 'RACING AREA', 'red');
+  const drawPolygonArea = (
+    poly: readonly { lat: number; lon: number }[],
+    label: string,
+    isActive: boolean
+  ) => {
+    const pts: Point2D[] = [];
+    let pMinX = Infinity;
+    let pMaxX = -Infinity;
+    let pMinY = Infinity;
+    let pMaxY = -Infinity;
+    for (let i = 0; i < poly.length; i++) {
+      const m = latLonToMeters(poly[i].lat, poly[i].lon, originLat, originLon);
+      pts.push(m);
+      if (m.x < pMinX) pMinX = m.x;
+      if (m.x > pMaxX) pMaxX = m.x;
+      if (m.y < pMinY) pMinY = m.y;
+      if (m.y > pMaxY) pMaxY = m.y;
     }
+
+    if (pMaxX < minWX || pMinX > maxWX || pMaxY < minWY || pMinY > maxWY) {
+      return;
+    }
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(toScreenX(pts[0].x), toScreenY(pts[0].y));
+    for (let i = 1; i < pts.length; i++) {
+      ctx.lineTo(toScreenX(pts[i].x), toScreenY(pts[i].y));
+    }
+    ctx.closePath();
+
+    ctx.fillStyle = isActive
+      ? 'rgba(239, 68, 68, 0.04)'
+      : 'rgba(239, 68, 68, 0.02)';
+    ctx.fill();
+
+    ctx.setLineDash([10, 7]);
+    ctx.lineWidth = isActive ? 1.85 : 1.35;
+    ctx.strokeStyle = isActive
+      ? 'rgba(248, 113, 113, 0.8)'
+      : 'rgba(248, 113, 113, 0.48)';
+    ctx.stroke();
+
+    if (zoom >= 0.025) {
+      const labelSx = (toScreenX(pMinX) + toScreenX(pMaxX)) * 0.5;
+      const labelSy = toScreenY(pMaxY) + 14;
+      if (
+        labelSx >= -140 &&
+        labelSx <= ctx.canvas.width + 140 &&
+        labelSy >= -40 &&
+        labelSy <= ctx.canvas.height + 40
+      ) {
+        drawZoneBadge(ctx, labelSx, labelSy, label, 'red');
+      }
+    }
+    ctx.restore();
+  };
+
+  // Render RACING AREA 2 (Outer Harbor) + subtle SF-2A / SF-2B sub-circles
+  drawPolygonArea(
+    SAN_PEDRO_RACING_AREA_2.polygon,
+    SAN_PEDRO_RACING_AREA_2.label,
+    activeAreaNum === 2
+  );
+
+  for (const circle of SAN_PEDRO_RACING_AREA_2.subCircles) {
+    const cPos = latLonToMeters(circle.lat, circle.lon, originLat, originLon);
+    if (
+      cPos.x + circle.radiusM < minWX ||
+      cPos.x - circle.radiusM > maxWX ||
+      cPos.y + circle.radiusM < minWY ||
+      cPos.y - circle.radiusM > maxWY
+    ) {
+      continue;
+    }
+    const sx = toScreenX(cPos.x);
+    const sy = toScreenY(cPos.y);
+    const rPx = circle.radiusM * zoom;
+    if (rPx < 8) continue;
+
+    ctx.save();
+    ctx.setLineDash([5, 6]);
+    ctx.lineWidth = 1.0;
+    ctx.strokeStyle = 'rgba(248, 113, 113, 0.28)';
+    ctx.beginPath();
+    ctx.arc(sx, sy, rPx, 0, Math.PI * 2);
+    ctx.stroke();
+
+    if (zoom >= 0.04) {
+      ctx.setLineDash([]);
+      ctx.font = '600 9.5px "JetBrains Mono", monospace';
+      ctx.fillStyle = 'rgba(254, 202, 202, 0.55)';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(circle.label, sx, sy);
+    }
+    ctx.restore();
   }
-  ctx.restore();
+
+  // Render RACING AREA 1 (Inner Harbor — inside San Pedro Breakwater)
+  drawPolygonArea(
+    SAN_PEDRO_RACING_AREA_1.polygon,
+    SAN_PEDRO_RACING_AREA_1.label,
+    activeAreaNum === 1
+  );
 }
 
 function drawShippingLanes(
