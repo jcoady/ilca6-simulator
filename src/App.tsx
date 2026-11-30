@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Crosshair, MapPin, Maximize2, Minus, Plus, X } from 'lucide-react';
+import { AlertTriangle, Compass, Crosshair, MapPin, Maximize2, Minus, Plus, X } from 'lucide-react';
 import { CourseWeatherDrawer } from './components/CourseWeatherDrawer';
 import { LeaderboardDrawer } from './components/LeaderboardDrawer';
 import { PlaybackBar } from './components/PlaybackBar';
@@ -124,6 +124,12 @@ export default function App() {
     shippingLanes: true,
     racingArea: true,
     mapLayer: true,
+    depthLayer: false,
+  });
+  const [is3DMode, setIs3DMode] = useState<boolean>(false);
+  const [cameraView, setCameraView] = useState<{ bearing: number; pitch: number }>({
+    bearing: 0,
+    pitch: 0,
   });
 
   const activeSanPedroArea: SanPedroActiveArea | null = isNearSanPedro(
@@ -1404,12 +1410,14 @@ export default function App() {
       <RegattaMapLayer
         ref={mapSyncRef}
         visible={toggles.mapLayer}
+        is3D={is3DMode}
+        showDepth={toggles.depthLayer}
         originLat={venue.originLat}
         originLon={venue.originLon}
         onMapStatusChange={setMapStatus}
       />
 
-      {/* Full-viewport Interactive 2D Racecourse Canvas */}
+      {/* Full-viewport Interactive 2D/3D Racecourse Canvas */}
       <RegattaCanvas
         ref={canvasControlRef}
         raceTime={raceTime}
@@ -1432,12 +1440,14 @@ export default function App() {
         shippingZones={activeShippingZones}
         mapSyncRef={mapSyncRef}
         mapActive={toggles.mapLayer && mapStatus !== 'error'}
+        is3DMode={is3DMode}
         placeOnWaterMode={placeOnWaterMode}
         cameraResetSignal={cameraResetSignal}
         onDisableFollow={handleDisableFollow}
         onStopFollowing={handleStopFollowing}
         onSelectBoat={handleSelectBoat}
         onPlaceCourseAtLatLon={handlePlaceCourseAtLatLon}
+        onCameraViewChange={setCameraView}
       />
 
       {/* Place Course on Water Active Banner */}
@@ -1539,41 +1549,102 @@ export default function App() {
         </div>
       )}
 
-      {/* Zoom & Fit Coast Controls (positioned cleanly left of the Vakaros HUD) */}
+      {/* Zoom, Fit Coast, Compass & 3D/2D Controls (positioned cleanly left of the Vakaros HUD) */}
       <div className="pointer-events-none absolute bottom-[84px] right-4 md:right-[340px] z-20 flex flex-col items-end gap-1.5">
         {toggles.mapLayer && mapStatus === 'error' && (
           <div className="px-2.5 py-1 rounded-lg bg-amber-950/85 border border-amber-500/50 text-[10px] font-mono text-amber-200 backdrop-blur-md">
             Map tiles unavailable offline
           </div>
         )}
-        <div className="pointer-events-auto flex items-center gap-1 p-1 rounded-xl bg-slate-900/85 border border-slate-700/70 backdrop-blur-md shadow-xl">
+        <div className="pointer-events-auto flex items-center gap-1.5">
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-900/85 border border-slate-700/70 backdrop-blur-md shadow-xl">
+            <button
+              type="button"
+              onClick={() => canvasControlRef.current?.zoomOut()}
+              title="Zoom out"
+              aria-label="Zoom out"
+              className="p-1.5 rounded-lg text-slate-300 hover:text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              <Minus className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => canvasControlRef.current?.zoomIn()}
+              title="Zoom in"
+              aria-label="Zoom in"
+              className="p-1.5 rounded-lg text-slate-300 hover:text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+            <div className="w-px h-4 bg-slate-700/80" />
+            <button
+              type="button"
+              onClick={() => canvasControlRef.current?.fitCoast()}
+              title="Zoom out to view full coastline & bay"
+              className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-sky-300 hover:text-sky-200 hover:bg-sky-500/15 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Maximize2 className="w-3 h-3" />
+              <span>Fit Coast</span>
+            </button>
+          </div>
+
+          {/* Orientation / Compass Button */}
           <button
             type="button"
-            onClick={() => canvasControlRef.current?.zoomOut()}
-            title="Zoom out"
-            aria-label="Zoom out"
-            className="p-1.5 rounded-lg text-slate-300 hover:text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer"
+            onClick={() => {
+              const b = ((Math.round(cameraView.bearing) % 360) + 360) % 360;
+              const isNorth = b <= 4 || b >= 356;
+              if (isNorth && is3DMode) {
+                canvasControlRef.current?.alignUpwind();
+              } else if (!is3DMode && isNorth) {
+                setIs3DMode(true);
+                canvasControlRef.current?.set3DMode(true);
+                canvasControlRef.current?.alignUpwind();
+              } else {
+                canvasControlRef.current?.resetNorth();
+              }
+            }}
+            title={
+              Math.abs(((cameraView.bearing + 180) % 360) - 180) < 5
+                ? 'Click to align camera looking upwind along course axis'
+                : 'Click to reset North-up (0°)'
+            }
+            aria-label="Compass orientation"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-900/85 border border-slate-700/70 backdrop-blur-md shadow-xl text-slate-200 hover:text-cyan-200 hover:border-cyan-500/50 transition-colors cursor-pointer"
           >
-            <Minus className="w-3.5 h-3.5" />
+            <Compass
+              className="w-3.5 h-3.5 text-cyan-400 transition-transform duration-150"
+              style={{ transform: `rotate(${-cameraView.bearing}deg)` }}
+            />
+            <span className="text-[11px] font-mono font-semibold tabular-nums">
+              {(((Math.round(cameraView.bearing) % 360) + 360) % 360) === 0
+                ? 'N'
+                : `${(((Math.round(cameraView.bearing) % 360) + 360) % 360)}°`}
+              {is3DMode ? ` · ${Math.round(cameraView.pitch)}°` : ''}
+            </span>
           </button>
+
+          {/* Circular 3D / 2D Toggle Button */}
           <button
             type="button"
-            onClick={() => canvasControlRef.current?.zoomIn()}
-            title="Zoom in"
-            aria-label="Zoom in"
-            className="p-1.5 rounded-lg text-slate-300 hover:text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer"
+            onClick={() => {
+              const next = !is3DMode;
+              setIs3DMode(next);
+              canvasControlRef.current?.set3DMode(next);
+            }}
+            aria-pressed={is3DMode}
+            title={
+              is3DMode
+                ? 'Return to 2D North-up overhead view (Shift+Drag or Right-Drag to orbit in 3D)'
+                : 'Switch to interactive 3D Viewer Mode'
+            }
+            className={`w-9 h-9 rounded-full flex items-center justify-center font-mono text-xs font-bold backdrop-blur-md shadow-xl transition-all duration-150 cursor-pointer border ${
+              is3DMode
+                ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/80 ring-2 ring-cyan-400/70 shadow-[0_0_16px_rgba(34,211,238,0.35)]'
+                : 'bg-slate-900/85 text-slate-200 border-slate-700/70 hover:text-cyan-200 hover:border-cyan-500/50'
+            }`}
           >
-            <Plus className="w-3.5 h-3.5" />
-          </button>
-          <div className="w-px h-4 bg-slate-700/80" />
-          <button
-            type="button"
-            onClick={() => canvasControlRef.current?.fitCoast()}
-            title="Zoom out to view full coastline & bay"
-            className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-sky-300 hover:text-sky-200 hover:bg-sky-500/15 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <Maximize2 className="w-3 h-3" />
-            <span>Fit Coast</span>
+            {is3DMode ? '2D' : '3D'}
           </button>
         </div>
       </div>

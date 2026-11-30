@@ -196,6 +196,7 @@ export interface ToggleSettings {
   shippingLanes: boolean;
   racingArea: boolean;
   mapLayer: boolean;
+  depthLayer: boolean;
 }
 
 export interface HudTelemetry {

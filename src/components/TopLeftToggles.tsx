@@ -8,6 +8,7 @@ import {
   Compass,
   Crown,
   Map as MapIcon,
+  Layers,
   Ship,
   SquareDashed,
   Clock,
@@ -92,6 +93,12 @@ export const TopLeftToggles: React.FC<TopLeftTogglesProps> = ({
       key: 'mapLayer',
       label: 'Map Layer',
       icon: <MapIcon className="w-3.5 h-3.5" />,
+    },
+    {
+      key: 'depthLayer',
+      label: 'Depth',
+      icon: <Layers className="w-3.5 h-3.5" />,
+      accent: 'teal',
     },
   ];
 
