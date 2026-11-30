@@ -30,8 +30,10 @@ import {
   isPointInDirtyAirCone,
 } from '../sim/physics';
 import { getOptimalDownwindTwa, getOptimalUpwindTwa } from '../sim/polar';
+import { computeAreaCurrentScaling } from '../sim/wind';
 import {
   isNearSanPedro,
+  isPointInGeoPolygon,
   SAN_PEDRO_RACING_AREA_1,
   SAN_PEDRO_RACING_AREA_2,
 } from '../services/shoreline';
@@ -51,6 +53,7 @@ interface RegattaCanvasProps {
   ghostTrails: Point2D[][];
   wind: WindState;
   current: CurrentState;
+  outerCurrentSpeedKts?: number;
   toggles: ToggleSettings;
   topGhostBadges: TopBoatBadge[];
   leadBoat: BoatState;
@@ -85,6 +88,7 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
       ghostTrails,
       wind,
       current,
+      outerCurrentSpeedKts,
       toggles,
       topGhostBadges,
       leadBoat,
@@ -159,6 +163,7 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
       ghostTrails,
       wind,
       current,
+      outerCurrentSpeedKts,
       toggles,
       topGhostBadges,
       leadBoat,
@@ -177,6 +182,7 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
       ghostTrails,
       wind,
       current,
+      outerCurrentSpeedKts,
       toggles,
       topGhostBadges,
       leadBoat,
@@ -434,6 +440,7 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
         s.originLat,
         s.originLon,
         s.course.sanPedroAreaNumber ?? null,
+        Boolean(s.course.inSf2ACircle),
         minWX,
         maxWX,
         minWY,
@@ -477,6 +484,10 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
         toScreenX,
         toScreenY,
         s.current,
+        s.outerCurrentSpeedKts ?? s.current.speedKts,
+        s.originLat,
+        s.originLon,
+        s.course.sanPedroAreaNumber ?? null,
         s.raceTime
       );
     }
@@ -613,9 +624,26 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
     },
     fitCoast() {
       const cam = cameraRef.current;
+      const c = renderStateRef.current.course;
+      const pts: Point2D[] = [c.pinEnd, c.rcBoat, c.mark1, c.finishA, c.finishB];
+      if (c.offsetMark) pts.push(c.offsetMark);
+      if (c.mark2) pts.push(c.mark2);
+      if (c.wingMark) pts.push(c.wingMark);
+      if (c.gateLeft) pts.push(c.gateLeft);
+      if (c.gateRight) pts.push(c.gateRight);
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (let i = 0; i < pts.length; i++) {
+        if (pts[i].x < minX) minX = pts[i].x;
+        if (pts[i].x > maxX) maxX = pts[i].x;
+        if (pts[i].y < minY) minY = pts[i].y;
+        if (pts[i].y > maxY) maxY = pts[i].y;
+      }
       cam.zoom = 0.045;
-      cam.x = course.mark1.x * 0.4;
-      cam.y = course.mark1.y * 0.4;
+      cam.x = (minX + maxX) * 0.5;
+      cam.y = (minY + maxY) * 0.5;
       callbacksRef.current.onDisableFollow();
       callbacksRef.current.onStopFollowing();
       try {
@@ -705,6 +733,7 @@ function drawRacingAreaBox(
   originLat: number,
   originLon: number,
   activeAreaNum: SanPedroActiveArea | null,
+  inSf2ACircle: boolean,
   minWX: number,
   maxWX: number,
   minWY: number,
@@ -773,7 +802,7 @@ function drawRacingAreaBox(
     ctx.restore();
   };
 
-  // Render RACING AREA 2 (Outer Harbor) + subtle SF-2A / SF-2B sub-circles
+  // Render RACING AREA 2 (Outer Harbor) + SF-2A / SF-2B sub-circles
   drawPolygonArea(
     SAN_PEDRO_RACING_AREA_2.polygon,
     SAN_PEDRO_RACING_AREA_2.label,
@@ -795,18 +824,31 @@ function drawRacingAreaBox(
     const rPx = circle.radiusM * zoom;
     if (rPx < 8) continue;
 
+    const isSf2AActive =
+      circle.label === 'SF-2A' && (activeAreaNum === 2 || inSf2ACircle);
+
     ctx.save();
-    ctx.setLineDash([5, 6]);
-    ctx.lineWidth = 1.0;
-    ctx.strokeStyle = 'rgba(248, 113, 113, 0.28)';
+    ctx.setLineDash([6, 5]);
+    ctx.lineWidth = isSf2AActive ? 1.55 : 1.0;
+    ctx.strokeStyle = isSf2AActive
+      ? 'rgba(248, 113, 113, 0.72)'
+      : 'rgba(248, 113, 113, 0.24)';
     ctx.beginPath();
     ctx.arc(sx, sy, rPx, 0, Math.PI * 2);
+    if (isSf2AActive) {
+      ctx.fillStyle = 'rgba(248, 113, 113, 0.04)';
+      ctx.fill();
+    }
     ctx.stroke();
 
     if (zoom >= 0.04) {
       ctx.setLineDash([]);
-      ctx.font = '600 9.5px "JetBrains Mono", monospace';
-      ctx.fillStyle = 'rgba(254, 202, 202, 0.55)';
+      ctx.font = isSf2AActive
+        ? '700 10.5px "JetBrains Mono", monospace'
+        : '600 9.5px "JetBrains Mono", monospace';
+      ctx.fillStyle = isSf2AActive
+        ? 'rgba(254, 202, 202, 0.92)'
+        : 'rgba(254, 202, 202, 0.45)';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(circle.label, sx, sy);
@@ -1083,9 +1125,13 @@ function drawCurrentArrows(
   toScreenX: (x: number) => number,
   toScreenY: (y: number) => number,
   current: CurrentState,
+  outerCurrentSpeedKts: number,
+  originLat: number,
+  originLon: number,
+  activeAreaNum: SanPedroActiveArea | null,
   t: number
 ) {
-  if (current.speedKts < 0.01) return;
+  if (outerCurrentSpeedKts < 0.01 && current.speedKts < 0.01) return;
 
   const worldSpan = Math.max(100, maxWX - minWX);
   const rawSpacing = Math.max(130, worldSpan / 9.5);
@@ -1101,18 +1147,14 @@ function drawCurrentArrows(
   const setRad = degToRad(current.dirDeg);
   const ux = Math.sin(setRad);
   const uy = Math.cos(setRad);
-  const driftRate = Math.max(4, current.speedKts * 16);
-  const drift = ((t * driftRate) % spacing + spacing) % spacing;
-
   const svx = ux;
   const svy = -uy;
-  const arrowLen = clamp(15 + current.speedKts * 24, 13, 36);
   const angle = Math.atan2(svy, svx);
   const chevronSpread = Math.PI / 5.2;
   const headLen = 6.5;
+  const nearSanPedro = isNearSanPedro(originLat, originLon);
 
   ctx.save();
-  ctx.strokeStyle = 'rgba(45, 212, 191, 0.52)';
   ctx.lineWidth = 2.0;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
@@ -1120,10 +1162,42 @@ function drawCurrentArrows(
 
   for (let wx = startX; wx <= endX; wx += spacing) {
     for (let wy = startY; wy <= endY; wy += spacing) {
+      let localSpeed = current.speedKts;
+      let isSheltered = false;
+      if (nearSanPedro && outerCurrentSpeedKts > 0.005) {
+        const ptGeo = metersToLatLon(wx, wy, originLat, originLon);
+        const insideArea1 =
+          ptGeo.lat >= 33.7045 ||
+          isPointInGeoPolygon(ptGeo.lat, ptGeo.lon, SAN_PEDRO_RACING_AREA_1.polygon);
+        const areaForPt: SanPedroActiveArea = insideArea1
+          ? 1
+          : activeAreaNum === 1 && ptGeo.lat >= 33.704
+          ? 1
+          : 2;
+        const scaled = computeAreaCurrentScaling(outerCurrentSpeedKts, {
+          sanPedroAreaNumber: areaForPt,
+          originLat,
+          originLon,
+          x: wx,
+          y: wy,
+        });
+        localSpeed = scaled.speedKts;
+        isSheltered = areaForPt === 1;
+      }
+
+      if (localSpeed < 0.01) continue;
+
+      const driftRate = Math.max(3, localSpeed * 16);
+      const drift = ((t * driftRate) % spacing + spacing) % spacing;
       const px = wx + ux * drift * 0.35;
       const py = wy + uy * drift * 0.35;
       const sx = toScreenX(px);
       const sy = toScreenY(py);
+      const arrowLen = clamp(12 + localSpeed * 24, 10, 36);
+
+      ctx.strokeStyle = isSheltered
+        ? 'rgba(45, 212, 191, 0.34)'
+        : 'rgba(45, 212, 191, 0.54)';
 
       const x0 = sx - svx * (arrowLen * 0.5);
       const y0 = sy - svy * (arrowLen * 0.5);
@@ -1149,13 +1223,13 @@ function drawCurrentArrows(
       const x2 = x1 - svx * 5.5;
       const y2 = y1 - svy * 5.5;
       ctx.moveTo(
-        x2 - (headLen * 0.85) * Math.cos(angle - chevronSpread),
-        y2 - (headLen * 0.85) * Math.sin(angle - chevronSpread)
+        x2 - headLen * 0.85 * Math.cos(angle - chevronSpread),
+        y2 - headLen * 0.85 * Math.sin(angle - chevronSpread)
       );
       ctx.lineTo(x2, y2);
       ctx.lineTo(
-        x2 - (headLen * 0.85) * Math.cos(angle + chevronSpread),
-        y2 - (headLen * 0.85) * Math.sin(angle + chevronSpread)
+        x2 - headLen * 0.85 * Math.cos(angle + chevronSpread),
+        y2 - headLen * 0.85 * Math.sin(angle + chevronSpread)
       );
       ctx.stroke();
     }

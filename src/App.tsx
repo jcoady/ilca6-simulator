@@ -17,6 +17,7 @@ import {
   getCachedShorelinePolylines,
   getSanPedroAreaCenter,
   isNearSanPedro,
+  isPointInSanPedroSf2a,
   resolveSanPedroActiveArea,
   solveCourseWithShoreClearance,
 } from './services/shoreline';
@@ -24,6 +25,7 @@ import {
   buildCourse,
   getBoatCourseScore,
   getDistanceToStartLine,
+  resolveFormatForSanPedroSf2a,
 } from './sim/course';
 import {
   generateGhostFleet,
@@ -61,7 +63,7 @@ import {
 const HISTORY_STEP = 0.5;
 
 export default function App() {
-  const [courseFormat, setCourseFormat] = useState<CourseFormat>('W2');
+  const [courseFormat, setCourseFormat] = useState<CourseFormat>('W3');
   const [autoScaleToWind, setAutoScaleToWind] = useState<boolean>(true);
   const [targetDurationMinutes, setTargetDurationMinutes] =
     useState<TargetRaceDuration>(48);
@@ -79,6 +81,7 @@ export default function App() {
     outsideTss: boolean;
     inSanPedroRacingArea: boolean;
     sanPedroAreaNumber: SanPedroActiveArea | null;
+    inSf2ACircle: boolean;
     insideRacingAreaBox: boolean;
     shoreNudgedMeters: number;
     shoreChecking: boolean;
@@ -88,6 +91,7 @@ export default function App() {
     outsideTss: true,
     inSanPedroRacingArea: true,
     sanPedroAreaNumber: 2,
+    inSf2ACircle: true,
     insideRacingAreaBox: true,
     shoreNudgedMeters: 0,
     shoreChecking: true,
@@ -116,6 +120,20 @@ export default function App() {
     mapLayer: true,
   });
 
+  const activeSanPedroArea: SanPedroActiveArea | null = isNearSanPedro(
+    venue.originLat,
+    venue.originLon
+  )
+    ? shoreMeta.sanPedroAreaNumber ??
+      resolveSanPedroActiveArea({
+        mode: sanPedroAreaMode,
+        format: courseFormat,
+        targetDurationMinutes,
+        windSpeedKts: weather.windSpeedKts,
+        currentSpeedKts: weather.currentSpeedKts,
+      })
+    : null;
+
   const baseCourse = useMemo(
     () =>
       buildCourse({
@@ -126,6 +144,9 @@ export default function App() {
         windSpeedKts: weather.windSpeedKts,
         targetDurationMinutes,
         beatLengthOverride,
+        originLat: venue.originLat,
+        originLon: venue.originLon,
+        sanPedroAreaNumber: activeSanPedroArea,
       }),
     [
       courseFormat,
@@ -135,6 +156,9 @@ export default function App() {
       autoScaleToWind,
       targetDurationMinutes,
       beatLengthOverride,
+      venue.originLat,
+      venue.originLon,
+      activeSanPedroArea,
     ]
   );
 
@@ -158,6 +182,7 @@ export default function App() {
       outsideTss: shoreMeta.outsideTss,
       inSanPedroRacingArea: shoreMeta.inSanPedroRacingArea,
       sanPedroAreaNumber: shoreMeta.sanPedroAreaNumber,
+      inSf2ACircle: shoreMeta.inSf2ACircle,
       insideRacingAreaBox: shoreMeta.insideRacingAreaBox,
       shoreNudgedMeters: shoreMeta.shoreNudgedMeters,
       shoreChecking: shoreMeta.shoreChecking,
@@ -548,6 +573,8 @@ export default function App() {
       resetRaceIfAdjusted: boolean;
       weatherSnapshot: WeatherConfig;
       designatedArea?: SanPedroActiveArea | null;
+      constrainToSf2a?: boolean;
+      formatUpgradedNote?: string | null;
     }) => {
       const reqId = ++placementReqRef.current;
       setShoreMeta((prev) => ({
@@ -576,6 +603,9 @@ export default function App() {
           autoScaleToWind: params.autoScaleToWind,
           targetDurationMinutes: params.targetDurationMinutes,
           windSpeedKts: params.windSpeedKts,
+          originLat: params.originLat,
+          originLon: params.originLon,
+          sanPedroAreaNumber: params.designatedArea ?? null,
         },
         originLat: params.originLat,
         originLon: params.originLon,
@@ -583,6 +613,7 @@ export default function App() {
         shippingZones: combinedShippingZones,
         overpassOk: fetchRes.overpassOk,
         designatedArea: params.designatedArea,
+        constrainToSf2a: params.constrainToSf2a,
         checkMapWater: (lat, lon, ringRadiusM) =>
           mapSyncRef.current?.checkWaterAtLatLon(lat, lon, ringRadiusM) ?? null,
       });
@@ -595,6 +626,7 @@ export default function App() {
         outsideTss: solved.outsideTss,
         inSanPedroRacingArea: solved.inSanPedroRacingArea,
         sanPedroAreaNumber: solved.sanPedroAreaNumber,
+        inSf2ACircle: solved.inSf2ACircle,
         insideRacingAreaBox: solved.insideRacingAreaBox,
         shoreNudgedMeters: solved.nudgedMeters,
         shoreChecking: false,
@@ -625,17 +657,22 @@ export default function App() {
         setCameraResetSignal((n) => n + 1);
       }
 
-      if (params.showNudgeToast && (solved.nudgedMeters > 5 || solved.beatSteppedDown)) {
+      if (params.showNudgeToast && (solved.nudgedMeters > 5 || solved.beatSteppedDown || params.formatUpgradedNote)) {
         const parts: string[] = [];
+        if (params.formatUpgradedNote) {
+          parts.push(params.formatUpgradedNote);
+        }
         if (solved.nudgedMeters > 5) {
           parts.push(
             solved.inSanPedroRacingArea
-              ? `Course centered (${solved.nudgedMeters}m) inside RACING AREA ${
-                  solved.sanPedroAreaNumber ?? 2
-                }`
+              ? solved.inSf2ACircle
+                ? `Centered inside SF-2A`
+                : `Course centered (${solved.nudgedMeters}m) inside RACING AREA ${
+                    solved.sanPedroAreaNumber ?? 2
+                  }`
               : `Course nudged ${solved.nudgedMeters}m into clear water`
           );
-        } else {
+        } else if (!params.formatUpgradedNote) {
           parts.push('Course adjusted');
         }
         if (solved.beatSteppedDown) {
@@ -689,10 +726,10 @@ export default function App() {
     [showShoreToast]
   );
 
-  // Run initial shoreline clearance & Open-Meteo marine/tide fetch for default venue on mount (Area 2 default)
+  // Run initial shoreline clearance & Open-Meteo marine/tide fetch for default venue on mount (Area 2 SF-2A default)
   useEffect(() => {
     void validateAndAdjustPlacement({
-      format: 'W2',
+      format: 'W3',
       autoScaleToWind: true,
       targetDurationMinutes: 48,
       startBiasDeg: 0,
@@ -704,6 +741,7 @@ export default function App() {
       resetRaceIfAdjusted: true,
       weatherSnapshot: DEFAULT_WEATHER_CONFIG,
       designatedArea: 2,
+      constrainToSf2a: true,
     });
 
     let cancelled = false;
@@ -716,7 +754,43 @@ export default function App() {
       DEFAULT_VENUE.minute
     ).then((summary) => {
       if (cancelled || userModifiedWeatherRef.current) return;
+      const nextCourse = buildCourse({
+        format: 'W3',
+        axisDeg: summary.weather.windDir,
+        startBiasDeg: 0,
+        autoScaleToWind: true,
+        targetDurationMinutes: 48,
+        windSpeedKts: summary.weather.windSpeedKts,
+        originLat: DEFAULT_VENUE.originLat,
+        originLon: DEFAULT_VENUE.originLon,
+        sanPedroAreaNumber: 2,
+      });
+      const wind0 = getWindAt(SIM_START_TIME, summary.weather);
+      const fresh = createInitialPlayerState(wind0, nextCourse);
+      historyRef.current.clear();
+      historyRef.current.set(0, fresh);
+      raceTimeRef.current = SIM_START_TIME;
+      playerRef.current = fresh;
       setWeather(summary.weather);
+      setRaceTime(SIM_START_TIME);
+      setPlayer(fresh);
+      setCameraResetSignal((n) => n + 1);
+
+      void validateAndAdjustPlacement({
+        format: 'W3',
+        autoScaleToWind: true,
+        targetDurationMinutes: 48,
+        startBiasDeg: 0,
+        windSpeedKts: summary.weather.windSpeedKts,
+        axisDeg: summary.weather.windDir,
+        originLat: DEFAULT_VENUE.originLat,
+        originLon: DEFAULT_VENUE.originLon,
+        showNudgeToast: false,
+        resetRaceIfAdjusted: true,
+        weatherSnapshot: summary.weather,
+        designatedArea: 2,
+        constrainToSf2a: true,
+      });
     });
 
     return () => {
@@ -758,19 +832,36 @@ export default function App() {
             })()
           : params.venue;
 
+      const insideSf2a =
+        designatedArea === 2 &&
+        isPointInSanPedroSf2a(targetVenue.originLat, targetVenue.originLon);
+      const sf2aFmt = resolveFormatForSanPedroSf2a(
+        params.format,
+        params.targetDurationMinutes,
+        params.weather.windSpeedKts,
+        insideSf2a
+      );
+      const resolvedFormat = sf2aFmt.format;
+      const formatUpgradedNote = sf2aFmt.upgradedFrom
+        ? `Auto-switched ${sf2aFmt.upgradedFrom} → ${resolvedFormat} (3 beats to fit SF-2A)`
+        : null;
+
       const nextCourse = buildCourse({
-        format: params.format,
+        format: resolvedFormat,
         axisDeg: params.weather.windDir,
         startBiasDeg: params.startBiasDeg,
         autoScaleToWind: params.autoScaleToWind,
         targetDurationMinutes: params.targetDurationMinutes,
         windSpeedKts: params.weather.windSpeedKts,
+        originLat: targetVenue.originLat,
+        originLon: targetVenue.originLon,
+        sanPedroAreaNumber: designatedArea,
       });
       const wind0 = getWindAt(SIM_START_TIME, params.weather);
       const fresh = createInitialPlayerState(wind0, nextCourse);
 
       setSanPedroAreaMode(params.sanPedroAreaMode);
-      setCourseFormat(params.format);
+      setCourseFormat(resolvedFormat);
       setAutoScaleToWind(params.autoScaleToWind);
       setTargetDurationMinutes(params.targetDurationMinutes);
       setStartBiasDeg(params.startBiasDeg);
@@ -790,7 +881,7 @@ export default function App() {
       setCameraResetSignal((n) => n + 1);
 
       void validateAndAdjustPlacement({
-        format: params.format,
+        format: resolvedFormat,
         autoScaleToWind: params.autoScaleToWind,
         targetDurationMinutes: params.targetDurationMinutes,
         startBiasDeg: params.startBiasDeg,
@@ -802,6 +893,8 @@ export default function App() {
         resetRaceIfAdjusted: true,
         weatherSnapshot: params.weather,
         designatedArea,
+        constrainToSf2a: insideSf2a,
+        formatUpgradedNote,
       });
     },
     [validateAndAdjustPlacement]
@@ -865,15 +958,33 @@ export default function App() {
         currentSpeedKts: weather.currentSpeedKts,
       });
       const center = getSanPedroAreaCenter(targetArea);
+      const insideSf2a = targetArea === 2;
+      const sf2aFmt = resolveFormatForSanPedroSf2a(
+        courseFormat,
+        targetDurationMinutes,
+        weather.windSpeedKts,
+        insideSf2a
+      );
+      const resolvedFormat = sf2aFmt.format;
+      const formatUpgradedNote = sf2aFmt.upgradedFrom
+        ? `Auto-switched ${sf2aFmt.upgradedFrom} → ${resolvedFormat} (3 beats to fit SF-2A)`
+        : null;
 
       setBeatLengthOverride(undefined);
+      if (resolvedFormat !== courseFormat) {
+        setCourseFormat(resolvedFormat);
+      }
+
       const nextCourse = buildCourse({
-        format: courseFormat,
+        format: resolvedFormat,
         axisDeg: weather.windDir,
         startBiasDeg,
         autoScaleToWind,
         targetDurationMinutes,
         windSpeedKts: weather.windSpeedKts,
+        originLat: center.lat,
+        originLon: center.lon,
+        sanPedroAreaNumber: targetArea,
       });
       const wind0 = getWindAt(SIM_START_TIME, weather);
       const fresh = createInitialPlayerState(wind0, nextCourse);
@@ -896,7 +1007,7 @@ export default function App() {
       setCameraResetSignal((n) => n + 1);
 
       void validateAndAdjustPlacement({
-        format: courseFormat,
+        format: resolvedFormat,
         autoScaleToWind,
         targetDurationMinutes,
         startBiasDeg,
@@ -908,6 +1019,8 @@ export default function App() {
         resetRaceIfAdjusted: true,
         weatherSnapshot: weather,
         designatedArea: targetArea,
+        constrainToSf2a: insideSf2a,
+        formatUpgradedNote,
       });
     },
     [
@@ -952,13 +1065,33 @@ export default function App() {
         }
       }
 
+      const insideSf2a =
+        designatedArea === 2 && isPointInSanPedroSf2a(nextLat, nextLon);
+      const sf2aFmt = resolveFormatForSanPedroSf2a(
+        courseFormat,
+        nextDuration,
+        weather.windSpeedKts,
+        insideSf2a
+      );
+      const resolvedFormat = sf2aFmt.format;
+      const formatUpgradedNote = sf2aFmt.upgradedFrom
+        ? `Auto-switched ${sf2aFmt.upgradedFrom} → ${resolvedFormat} (to fit SF-2A)`
+        : null;
+
+      if (resolvedFormat !== courseFormat) {
+        setCourseFormat(resolvedFormat);
+      }
+
       const nextCourse = buildCourse({
-        format: courseFormat,
+        format: resolvedFormat,
         axisDeg: weather.windDir,
         startBiasDeg,
         autoScaleToWind: true,
         targetDurationMinutes: nextDuration,
         windSpeedKts: weather.windSpeedKts,
+        originLat: nextLat,
+        originLon: nextLon,
+        sanPedroAreaNumber: designatedArea,
       });
       const wind0 = getWindAt(SIM_START_TIME, weather);
       const fresh = createInitialPlayerState(wind0, nextCourse);
@@ -978,7 +1111,7 @@ export default function App() {
       setCameraResetSignal((n) => n + 1);
 
       void validateAndAdjustPlacement({
-        format: courseFormat,
+        format: resolvedFormat,
         autoScaleToWind: true,
         targetDurationMinutes: nextDuration,
         startBiasDeg,
@@ -990,6 +1123,8 @@ export default function App() {
         resetRaceIfAdjusted: true,
         weatherSnapshot: weather,
         designatedArea,
+        constrainToSf2a: insideSf2a,
+        formatUpgradedNote,
       });
     },
     [
@@ -1054,7 +1189,14 @@ export default function App() {
 
   // Derive current frame ghost states, trails, rankings, top 3 ghost badges, and HUD telemetry
   const wind = getWindAt(raceTime, weather);
-  const current = getCurrentAt(raceTime, weather);
+  const outerCurrent = getCurrentAt(raceTime, weather);
+  const current = getCurrentAt(raceTime, weather, {
+    sanPedroAreaNumber: course.sanPedroAreaNumber,
+    originLat: venue.originLat,
+    originLon: venue.originLon,
+    x: player.x,
+    y: player.y,
+  });
   const ghosts = getGhostStatesAt(ghostFleet, raceTime, course.simEndTime);
   const ghostTrails = ghostFleet.map((track) =>
     getGhostTrailAt(track, raceTime, 16, course.simEndTime)
@@ -1136,6 +1278,8 @@ export default function App() {
     tideState: current.tideState,
     currentSource: current.source,
     currentPhysicsEnabled: toggles.currentPhysics,
+    currentScaleFactor: current.scaleFactor,
+    currentBasinNote: current.basinNote,
   };
 
   return (
@@ -1159,6 +1303,7 @@ export default function App() {
         ghostTrails={ghostTrails}
         wind={wind}
         current={current}
+        outerCurrentSpeedKts={outerCurrent.speedKts}
         toggles={toggles}
         topGhostBadges={topGhostBadges}
         leadBoat={leadBoat}

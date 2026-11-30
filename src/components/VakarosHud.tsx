@@ -327,6 +327,18 @@ export const VakarosHud: React.FC<VakarosHudProps> = ({
               </span>
             )}
           </div>
+
+          {telemetry.currentBasinNote && (
+            <div
+              className={`text-[10px] font-mono font-semibold ${
+                course.sanPedroAreaNumber === 1
+                  ? 'text-teal-300/90'
+                  : 'text-slate-400'
+              }`}
+            >
+              {telemetry.currentBasinNote}
+            </div>
+          )}
         </div>
       )}
 
@@ -339,7 +351,10 @@ export const VakarosHud: React.FC<VakarosHudProps> = ({
           className="w-full px-3.5 py-2 flex items-center justify-between text-left hover:bg-slate-800/40 transition-colors cursor-pointer"
         >
           <span className="font-mono text-[11px] font-bold tracking-wider uppercase text-slate-300">
-            Course
+            Course{' '}
+            <span className="text-sky-300">
+              · {course.format === 'LA28_SPRINT' ? 'LA28' : course.format}
+            </span>
           </span>
           <div className="flex items-center gap-2">
             {!courseOpen && (
@@ -463,6 +478,8 @@ export const VakarosHud: React.FC<VakarosHudProps> = ({
                         <div className="font-mono tabular-nums text-[10px] font-semibold text-emerald-400">
                           {areaNum === 1
                             ? 'In Racing Area 1 ✓ (Shore Override)'
+                            : course.inSf2ACircle
+                            ? 'In Racing Area 2 (SF-2A) ✓'
                             : 'In Racing Area 2 ✓'}
                         </div>
                         <div className="font-mono tabular-nums text-[10px] font-semibold text-emerald-400 mt-0.5">

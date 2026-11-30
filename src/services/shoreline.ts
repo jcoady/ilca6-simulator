@@ -60,7 +60,23 @@ export const SAN_PEDRO_RACING_AREA_2 = {
   ],
 } as const;
 
+export const SAN_PEDRO_SF2A = {
+  label: 'SF-2A',
+  lat: 33.6915,
+  lon: -118.2795,
+  radiusM: 900,
+} as const;
+
 export const SAN_PEDRO_RACING_AREA = SAN_PEDRO_RACING_AREA_2;
+
+export function isPointInSanPedroSf2a(
+  lat: number,
+  lon: number,
+  marginM: number = 0
+): boolean {
+  const offset = latLonToMeters(lat, lon, SAN_PEDRO_SF2A.lat, SAN_PEDRO_SF2A.lon);
+  return Math.hypot(offset.x, offset.y) <= Math.max(0, SAN_PEDRO_SF2A.radiusM - marginM);
+}
 
 export function isNearSanPedro(lat: number, lon: number): boolean {
   return lat >= 33.58 && lat <= 33.76 && lon >= -118.36 && lon <= -118.12;
@@ -108,8 +124,8 @@ export function getSanPedroAreaCenter(area: SanPedroActiveArea): {
         lon: SAN_PEDRO_RACING_AREA_1.centerLon,
       }
     : {
-        lat: SAN_PEDRO_RACING_AREA_2.centerLat,
-        lon: SAN_PEDRO_RACING_AREA_2.centerLon,
+        lat: SAN_PEDRO_SF2A.lat,
+        lon: SAN_PEDRO_SF2A.lon,
       };
 }
 
@@ -264,6 +280,7 @@ export interface SolvedCoursePlacement {
   outsideTss: boolean;
   inSanPedroRacingArea: boolean;
   sanPedroAreaNumber: SanPedroActiveArea | null;
+  inSf2ACircle: boolean;
   insideRacingAreaBox: boolean;
   nudgedMeters: number;
   beatSteppedDown: boolean;
@@ -728,6 +745,12 @@ interface LocalRacingAreaPoly {
   centerY: number;
 }
 
+interface LocalCircleConstraint {
+  centerX: number;
+  centerY: number;
+  radiusM: number;
+}
+
 function evaluateCandidateClearance(
   basePoints: Point2D[],
   dx: number,
@@ -740,7 +763,8 @@ function evaluateCandidateClearance(
   shoreBufferMeters: number,
   tssBufferMeters: number,
   racingAreaPoly?: LocalRacingAreaPoly,
-  checkMapWater?: MapWaterChecker
+  checkMapWater?: MapWaterChecker,
+  circleConstraint?: LocalCircleConstraint
 ): {
   minDist: number;
   onWater: boolean;
@@ -764,6 +788,14 @@ function evaluateCandidateClearance(
         py < racingAreaPoly.minY ||
         py > racingAreaPoly.maxY ||
         !isPointInPolygon(px, py, racingAreaPoly.points)
+      ) {
+        insideBox = false;
+        break;
+      }
+      if (
+        circleConstraint &&
+        Math.hypot(px - circleConstraint.centerX, py - circleConstraint.centerY) >
+          circleConstraint.radiusM
       ) {
         insideBox = false;
         break;
@@ -927,6 +959,7 @@ export function solveCourseWithShoreClearance(params: {
   overpassOk?: boolean;
   checkMapWater?: MapWaterChecker;
   designatedArea?: SanPedroActiveArea | null;
+  constrainToSf2a?: boolean;
 }): SolvedCoursePlacement {
   const {
     courseOptions,
@@ -937,6 +970,7 @@ export function solveCourseWithShoreClearance(params: {
     overpassOk = false,
     checkMapWater,
     designatedArea,
+    constrainToSf2a,
   } = params;
 
   const activeAreaNum: SanPedroActiveArea | null =
@@ -1002,7 +1036,44 @@ export function solveCourseWithShoreClearance(params: {
       })()
     : undefined;
 
-  const initialCourse = buildCourse(courseOptions);
+  const sf2aLocalCenter = latLonToMeters(
+    SAN_PEDRO_SF2A.lat,
+    SAN_PEDRO_SF2A.lon,
+    originLat,
+    originLon
+  );
+  const useSf2aConstraint =
+    activeAreaNum === 2 &&
+    (constrainToSf2a ?? isPointInSanPedroSf2a(originLat, originLon));
+  const sf2aCircle: LocalCircleConstraint | undefined = useSf2aConstraint
+    ? {
+        centerX: sf2aLocalCenter.x,
+        centerY: sf2aLocalCenter.y,
+        radiusM: SAN_PEDRO_SF2A.radiusM - 10,
+      }
+    : undefined;
+
+  const checkInSf2aCircle = (pts: Point2D[], dx: number, dy: number): boolean => {
+    if (activeAreaNum !== 2) return false;
+    for (let i = 0; i < pts.length; i++) {
+      const px = pts[i].x + dx;
+      const py = pts[i].y + dy;
+      if (
+        Math.hypot(px - sf2aLocalCenter.x, py - sf2aLocalCenter.y) >
+        SAN_PEDRO_SF2A.radiusM
+      ) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const initialCourse = buildCourse({
+    ...courseOptions,
+    originLat,
+    originLon,
+    sanPedroAreaNumber: activeAreaNum,
+  });
 
   if (
     !inDesignatedArea &&
@@ -1019,6 +1090,7 @@ export function solveCourseWithShoreClearance(params: {
         outsideTss: true,
         inSanPedroRacingArea: false,
         sanPedroAreaNumber: null,
+        inSf2ACircle: false,
         insideRacingAreaBox: true,
         shoreNudgedMeters: 0,
       },
@@ -1029,6 +1101,7 @@ export function solveCourseWithShoreClearance(params: {
       outsideTss: true,
       inSanPedroRacingArea: false,
       sanPedroAreaNumber: null,
+      inSf2ACircle: false,
       insideRacingAreaBox: true,
       nudgedMeters: 0,
       beatSteppedDown: false,
@@ -1063,8 +1136,17 @@ export function solveCourseWithShoreClearance(params: {
     const candCourse =
       bIdx === 0
         ? initialCourse
-        : buildCourse({ ...courseOptions, beatLengthOverride: beatLen });
+        : buildCourse({
+            ...courseOptions,
+            beatLengthOverride: beatLen,
+            originLat,
+            originLon,
+            sanPedroAreaNumber: activeAreaNum,
+          });
     const basePoints = getCourseClearancePoints(candCourse);
+
+    const isLockedSf2aCenter =
+      Boolean(sf2aCircle) && Math.hypot(sf2aLocalCenter.x, sf2aLocalCenter.y) < 5;
 
     // 1. Check original anchor (dx = 0, dy = 0)
     const zeroEval = evaluateCandidateClearance(
@@ -1079,7 +1161,8 @@ export function solveCourseWithShoreClearance(params: {
       shoreBuffer,
       tssBuffer,
       racingAreaPoly,
-      checkMapWater
+      isLockedSf2aCenter ? undefined : checkMapWater,
+      sf2aCircle
     );
 
     const zeroClear =
@@ -1098,6 +1181,7 @@ export function solveCourseWithShoreClearance(params: {
       const reportedTssDist = Number.isFinite(zeroEval.minTssDist)
         ? Math.round(zeroEval.minTssDist)
         : null;
+      const inSf2A = checkInSf2aCircle(basePoints, 0, 0);
       return {
         course: {
           ...candCourse,
@@ -1106,6 +1190,7 @@ export function solveCourseWithShoreClearance(params: {
           outsideTss: true,
           inSanPedroRacingArea: inDesignatedArea,
           sanPedroAreaNumber: activeAreaNum,
+          inSf2ACircle: inSf2A,
           insideRacingAreaBox: true,
           shoreNudgedMeters: 0,
         },
@@ -1116,6 +1201,7 @@ export function solveCourseWithShoreClearance(params: {
         outsideTss: true,
         inSanPedroRacingArea: inDesignatedArea,
         sanPedroAreaNumber: activeAreaNum,
+        inSf2ACircle: inSf2A,
         insideRacingAreaBox: true,
         nudgedMeters: 0,
         beatSteppedDown: bIdx > 0,
@@ -1137,34 +1223,61 @@ export function solveCourseWithShoreClearance(params: {
     }
 
     if (inDesignatedArea && racingAreaPoly) {
-      // Constrained search strictly inside the active San Pedro Racing Area polygon
+      // When anchored at SF-2A center (33.6915, -118.2795), keep the course center locked
+      // on (33.6915, -118.2795) — never nudge off-center; step down beatLength if any mark
+      // exceeds the 900m SF-2A radius.
+      if (sf2aCircle && Math.hypot(sf2aLocalCenter.x, sf2aLocalCenter.y) < 5) {
+        if (beatLen > minBeatFloor) {
+          continue;
+        }
+        break;
+      }
+
+      // Constrained search strictly inside the active San Pedro Racing Area polygon (and SF-2A circle when active)
       let cMinX = Infinity;
       let cMaxX = -Infinity;
       let cMinY = Infinity;
       let cMaxY = -Infinity;
-      let cSumX = 0;
-      let cSumY = 0;
       for (const p of basePoints) {
         if (p.x < cMinX) cMinX = p.x;
         if (p.x > cMaxX) cMaxX = p.x;
         if (p.y < cMinY) cMinY = p.y;
         if (p.y > cMaxY) cMaxY = p.y;
-        cSumX += p.x;
-        cSumY += p.y;
       }
-      const cCenterX = cSumX / basePoints.length;
-      const cCenterY = cSumY / basePoints.length;
+      const cMidX = (cMinX + cMaxX) * 0.5;
+      const cMidY = (cMinY + cMaxY) * 0.5;
 
       const inset = 12;
-      const dxMin = racingAreaPoly.minX + inset - cMinX;
-      const dxMax = racingAreaPoly.maxX - inset - cMaxX;
-      const dyMin = racingAreaPoly.minY + inset - cMinY;
-      const dyMax = racingAreaPoly.maxY - inset - cMaxY;
+      const boundMinX = sf2aCircle
+        ? sf2aCircle.centerX - sf2aCircle.radiusM
+        : racingAreaPoly.minX + inset;
+      const boundMaxX = sf2aCircle
+        ? sf2aCircle.centerX + sf2aCircle.radiusM
+        : racingAreaPoly.maxX - inset;
+      const boundMinY = sf2aCircle
+        ? sf2aCircle.centerY - sf2aCircle.radiusM
+        : racingAreaPoly.minY + inset;
+      const boundMaxY = sf2aCircle
+        ? sf2aCircle.centerY + sf2aCircle.radiusM
+        : racingAreaPoly.maxY - inset;
+      const boundCenterX = sf2aCircle
+        ? sf2aCircle.centerX
+        : racingAreaPoly.centerX;
+      const boundCenterY = sf2aCircle
+        ? sf2aCircle.centerY
+        : racingAreaPoly.centerY;
+
+      const dxMin = boundMinX - cMinX;
+      const dxMax = boundMaxX - cMaxX;
+      const dyMin = boundMinY - cMinY;
+      const dyMax = boundMaxY - cMaxY;
 
       if (dxMin <= dxMax && dyMin <= dyMax) {
-        const idealDx = racingAreaPoly.centerX - cCenterX;
-        const idealDy = racingAreaPoly.centerY - cCenterY;
-        const candidates: { dx: number; dy: number; distCenter: number }[] = [];
+        const idealDx = boundCenterX - cMidX;
+        const idealDy = boundCenterY - cMidY;
+        const candidates: { dx: number; dy: number; distCenter: number }[] = [
+          { dx: idealDx, dy: idealDy, distCenter: 0 },
+        ];
         const steps = 12;
         for (let ix = 0; ix <= steps; ix++) {
           const dx = dxMin + ((dxMax - dxMin) * ix) / steps;
@@ -1199,7 +1312,8 @@ export function solveCourseWithShoreClearance(params: {
             shoreBuffer,
             tssBuffer,
             racingAreaPoly,
-            checkMapWater
+            checkMapWater,
+            sf2aCircle
           );
 
           if (!fallbackBest || isBetterFallback(evalRes, fallbackBest)) {
@@ -1240,6 +1354,8 @@ export function solveCourseWithShoreClearance(params: {
             originLat,
             originLon
           );
+          const nudgedLat = Math.round(nudged.lat * 100000) / 100000;
+          const nudgedLon = Math.round(nudged.lon * 100000) / 100000;
           const nudgedMeters = Math.round(
             Math.hypot(bestInside.dx, bestInside.dy)
           );
@@ -1252,31 +1368,40 @@ export function solveCourseWithShoreClearance(params: {
           const reportedTssDist = Number.isFinite(bestInside.minTssDist)
             ? Math.round(bestInside.minTssDist)
             : null;
+          const inSf2A = checkInSf2aCircle(
+            basePoints,
+            bestInside.dx,
+            bestInside.dy
+          );
           return {
             course: {
               ...candCourse,
+              originLat: nudgedLat,
+              originLon: nudgedLon,
               minShoreDistMeters: reportedDist,
               minTssDistMeters: reportedTssDist,
               outsideTss: true,
               inSanPedroRacingArea: true,
               sanPedroAreaNumber: activeAreaNum,
+              inSf2ACircle: inSf2A,
               insideRacingAreaBox: true,
               shoreNudgedMeters: nudgedMeters,
             },
-            originLat: Math.round(nudged.lat * 100000) / 100000,
-            originLon: Math.round(nudged.lon * 100000) / 100000,
+            originLat: nudgedLat,
+            originLon: nudgedLon,
             minShoreDistMeters: reportedDist,
             minTssDistMeters: reportedTssDist,
             outsideTss: true,
             inSanPedroRacingArea: true,
             sanPedroAreaNumber: activeAreaNum,
+            inSf2ACircle: inSf2A,
             insideRacingAreaBox: true,
             nudgedMeters,
             beatSteppedDown: bIdx > 0,
           };
         }
       }
-      // If this beat length didn't fit inside the designated Racing Area polygon, step down beat length
+      // If this beat length didn't fit inside the designated Racing Area polygon/circle, step down beat length
       continue;
     }
 
@@ -1365,6 +1490,7 @@ export function solveCourseWithShoreClearance(params: {
             outsideTss: true,
             inSanPedroRacingArea: false,
             sanPedroAreaNumber: null,
+            inSf2ACircle: false,
             insideRacingAreaBox: true,
             shoreNudgedMeters: nudgedMeters,
           },
@@ -1375,6 +1501,7 @@ export function solveCourseWithShoreClearance(params: {
           outsideTss: true,
           inSanPedroRacingArea: false,
           sanPedroAreaNumber: null,
+          inSf2ACircle: false,
           insideRacingAreaBox: true,
           nudgedMeters,
           beatSteppedDown: bIdx > 0,
@@ -1406,6 +1533,11 @@ export function solveCourseWithShoreClearance(params: {
   const reportedTssDist = Number.isFinite(best.minTssDist)
     ? Math.round(best.minTssDist)
     : null;
+  const fallbackInSf2A = checkInSf2aCircle(
+    getCourseClearancePoints(best.course),
+    best.dx,
+    best.dy
+  );
 
   return {
     course: {
@@ -1415,6 +1547,7 @@ export function solveCourseWithShoreClearance(params: {
       outsideTss: best.outsideTss,
       inSanPedroRacingArea: inDesignatedArea,
       sanPedroAreaNumber: activeAreaNum,
+      inSf2ACircle: fallbackInSf2A,
       insideRacingAreaBox: best.insideBox,
       shoreNudgedMeters: nudgedMeters,
     },
@@ -1425,6 +1558,7 @@ export function solveCourseWithShoreClearance(params: {
     outsideTss: best.outsideTss,
     inSanPedroRacingArea: inDesignatedArea,
     sanPedroAreaNumber: activeAreaNum,
+    inSf2ACircle: fallbackInSf2A,
     insideRacingAreaBox: best.insideBox,
     nudgedMeters,
     beatSteppedDown: best.beatSteppedDown,

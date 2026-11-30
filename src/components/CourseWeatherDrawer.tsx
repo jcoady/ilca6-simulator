@@ -82,12 +82,22 @@ const COURSE_FORMAT_OPTIONS: {
   {
     id: 'W2',
     name: 'W2 Windward Finish',
-    subtitle: '25 boats · Offset & Gate · M1–Fin Pin Finish',
+    subtitle: '25 boats · 2 beats · Offset & Gate · M1–Fin Pin Finish',
+  },
+  {
+    id: 'W3',
+    name: 'W3 Windward Finish (3 Beats)',
+    subtitle: '25 boats · 2.5 laps · Offset & Gate · SF-2A Full Regatta',
   },
   {
     id: 'I2',
     name: 'I2 Inner Trapezoid',
     subtitle: '25 boats · Mark 1 → Reach Mark 2 → Gate → Reach Finish',
+  },
+  {
+    id: 'I3',
+    name: 'I3 Inner Trapezoid (3 Laps)',
+    subtitle: '25 boats · 3 loops · Mark 1 → Mark 2 → Gate → Finish',
   },
   {
     id: 'O2',
@@ -508,7 +518,7 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
                   label: string;
                   sub: string;
                 }[] = [
-                  { id: 'area2', label: 'Area 2 (Outer)', sub: 'Default · Open bay' },
+                  { id: 'area2', label: 'Area 2 (Outer)', sub: 'Default · Circle SF-2A' },
                   { id: 'area1', label: 'Area 1 (Inner)', sub: 'Inside breakwater' },
                   {
                     id: 'auto',

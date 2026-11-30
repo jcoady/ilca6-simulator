@@ -8,7 +8,9 @@ export type CourseFormat =
   | 'LA2'
   | 'LA3'
   | 'W2'
+  | 'W3'
   | 'I2'
+  | 'I3'
   | 'O2'
   | 'T2';
 
@@ -65,6 +67,8 @@ export interface CurrentState {
   tideHeightM: number | null;
   tideState: TideState;
   source: CurrentSource;
+  scaleFactor?: number;
+  basinNote?: string | null;
 }
 
 export interface WeatherConfig {
@@ -125,12 +129,16 @@ export interface CourseConfig {
   finishB: Point2D;
   finishDir: FinishDirection;
   markZoneRadius: number;
+  startCenterLocal: Point2D;
   steps: CourseStep[];
+  originLat?: number;
+  originLon?: number;
   minShoreDistMeters?: number | null;
   minTssDistMeters?: number | null;
   outsideTss?: boolean;
   inSanPedroRacingArea?: boolean;
   sanPedroAreaNumber?: SanPedroActiveArea | null;
+  inSf2ACircle?: boolean;
   insideRacingAreaBox?: boolean;
   shoreNudgedMeters?: number;
   shoreChecking?: boolean;
@@ -213,6 +221,8 @@ export interface HudTelemetry {
   tideState: TideState;
   currentSource: CurrentSource;
   currentPhysicsEnabled: boolean;
+  currentScaleFactor?: number;
+  currentBasinNote?: string | null;
 }
 
 export interface TopBoatBadge {

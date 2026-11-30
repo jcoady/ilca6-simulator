@@ -106,8 +106,15 @@ export function createInitialPlayerState(
   const startHdg = normalize360(wind.twd - optTwa); // Starboard tack
   const startPolar = getIlca6PolarSpeed(optTwa, wind.tws);
 
-  const localX = course.format === 'LA28_SPRINT' ? 8 : 18;
-  const localY = -62;
+  const startC =
+    course.startCenterLocal ??
+    worldToCourse(
+      (course.pinEnd.x + course.rcBoat.x) * 0.5,
+      (course.pinEnd.y + course.rcBoat.y) * 0.5,
+      course.axisDeg
+    );
+  const localX = startC.x + (course.format === 'LA28_SPRINT' ? 8 : 18);
+  const localY = startC.y - 46;
   const worldPos = courseToWorld(localX, localY, course.axisDeg);
 
   return {
@@ -263,7 +270,15 @@ export function stepPlayerBoat(
   // Advance position with hull velocity (BSP) + time-varying ocean current drift vector
   const waterMps = waterSpeed * KTS_TO_MPS;
   const hdgRad = degToRad(hdg);
-  const cur = currentPhysicsEnabled ? getCurrentAt(t, weather) : null;
+  const cur = currentPhysicsEnabled
+    ? getCurrentAt(t, weather, {
+        sanPedroAreaNumber: course.sanPedroAreaNumber,
+        originLat: course.originLat,
+        originLon: course.originLon,
+        x: prev.x,
+        y: prev.y,
+      })
+    : null;
   const curX = cur ? cur.cx : 0;
   const curY = cur ? cur.cy : 0;
   const vx = waterMps * Math.sin(hdgRad) + curX;

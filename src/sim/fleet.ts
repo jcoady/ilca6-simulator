@@ -41,6 +41,7 @@ import {
   getOptimalUpwindTwa,
 } from './polar';
 import {
+  computeAreaCurrentScaling,
   DEFAULT_WEATHER_CONFIG,
   getCurrentAt,
   getWindAt,
@@ -273,6 +274,13 @@ export function generateGhostFleet(
   const ghostCount = course.format === 'LA28_SPRINT' ? 9 : 25;
   const activeSailNumbers = SAIL_NUMBERS.slice(0, ghostCount);
   const halfLine = course.lineLength * 0.5;
+  const startC =
+    course.startCenterLocal ??
+    worldToCourse(
+      (course.pinEnd.x + course.rcBoat.x) * 0.5,
+      (course.pinEnd.y + course.rcBoat.y) * 0.5,
+      course.axisDeg
+    );
 
   const agents: GhostAgentInternal[] = activeSailNumbers.map((sailNumber, idx) => {
     const divisor = Math.max(1, ghostCount - 1);
@@ -288,8 +296,9 @@ export function generateGhostFleet(
     const startLocalX = clamp(baseLineX, -halfLine + 6, halfLine - 6);
     const startDelay = 0.25 + (1 - skillTier) * 2.6 + rand() * 1.0;
 
-    const initLocalY = -42 - rand() * 32;
-    const initLocalX = clamp(startLocalX + (rand() - 0.5) * 18, -halfLine - 10, halfLine + 10);
+    const initLocalY = startC.y - 42 - rand() * 24;
+    const initLocalX =
+      startC.x + clamp(startLocalX + (rand() - 0.5) * 18, -halfLine - 10, halfLine + 10);
     const initWorld = courseToWorld(initLocalX, initLocalY, course.axisDeg);
     const initTack: -1 | 1 = rand() > 0.35 ? 1 : -1;
 
@@ -336,9 +345,29 @@ export function generateGhostFleet(
   for (let step = 0; step < maxSteps; step++) {
     const t = SIM_START_TIME + step * SIM_DT;
     const wind = getWindAt(t, weather);
-    const curState = currentPhysicsEnabled ? getCurrentAt(t, weather) : null;
-    const curVec: Point2D = curState
-      ? { x: curState.cx, y: curState.cy }
+    const baseCurState = currentPhysicsEnabled ? getCurrentAt(t, weather) : null;
+    const baseCurUnit =
+      baseCurState && baseCurState.speedKts > 1e-4
+        ? {
+            ux: baseCurState.cx / (baseCurState.speedKts * KTS_TO_MPS),
+            uy: baseCurState.cy / (baseCurState.speedKts * KTS_TO_MPS),
+          }
+        : { ux: 0, uy: 0 };
+    const defaultScaled =
+      baseCurState && course.sanPedroAreaNumber
+        ? computeAreaCurrentScaling(baseCurState.speedKts, {
+            sanPedroAreaNumber: course.sanPedroAreaNumber,
+            originLat: course.originLat,
+            originLon: course.originLon,
+          })
+        : null;
+    const curVec: Point2D = baseCurState
+      ? defaultScaled
+        ? {
+            x: defaultScaled.speedKts * KTS_TO_MPS * baseCurUnit.ux,
+            y: defaultScaled.speedKts * KTS_TO_MPS * baseCurUnit.uy,
+          }
+        : { x: baseCurState.cx, y: baseCurState.cy }
       : { x: 0, y: 0 };
 
     let finishedCount = 0;
@@ -409,7 +438,11 @@ export function generateGhostFleet(
       let nearMarkArcClamp = false;
 
       const localPos = worldToCourse(a.x, a.y, course.axisDeg);
-      const startTargetWorld = courseToWorld(a.startLocalX, 18, course.axisDeg);
+      const startTargetWorld = courseToWorld(
+        startC.x + a.startLocalX,
+        startC.y + 18,
+        course.axisDeg
+      );
       const activeStep =
         a.leg >= 1 && a.leg <= course.steps.length
           ? course.steps[a.leg - 1]
@@ -418,7 +451,11 @@ export function generateGhostFleet(
       if (t < 0) {
         const optUp = getOptimalUpwindTwa(wind.tws);
         const timeToGo = -t + a.startDelay;
-        const approachWorld = courseToWorld(a.startLocalX, -4, course.axisDeg);
+        const approachWorld = courseToWorld(
+          startC.x + a.startLocalX,
+          startC.y - 4,
+          course.axisDeg
+        );
         const distToStart = dist2D(a.x, a.y, approachWorld.x, approachWorld.y);
         const estApproachTime = distToStart / (4.3 * KTS_TO_MPS);
         const proj = getStartLineProjection(a.x, a.y, course);
@@ -429,7 +466,11 @@ export function generateGhostFleet(
             desiredHdg = normalize360(wind.twd - 108);
             throttle = 0.55;
           } else if (proj.dtl > 66) {
-            const pTarget = courseToWorld(a.startLocalX, -32, course.axisDeg);
+            const pTarget = courseToWorld(
+              startC.x + a.startLocalX,
+              startC.y - 32,
+              course.axisDeg
+            );
             const rawBrg = compensateHeadingForCurrent(
               bearingDeg(a.x, a.y, pTarget.x, pTarget.y),
               waterMpsApprox,
@@ -443,7 +484,11 @@ export function generateGhostFleet(
                 : rawBrg;
             throttle = 0.78;
           } else {
-            const loiterTarget = courseToWorld(a.startLocalX + 16, -28, course.axisDeg);
+            const loiterTarget = courseToWorld(
+              startC.x + a.startLocalX + 16,
+              startC.y - 28,
+              course.axisDeg
+            );
             desiredHdg = compensateHeadingForCurrent(
               bearingDeg(a.x, a.y, loiterTarget.x, loiterTarget.y),
               waterMpsApprox,
@@ -475,7 +520,11 @@ export function generateGhostFleet(
         }
       } else if (a.leg === 0) {
         const optUp = getOptimalUpwindTwa(wind.tws);
-        const postGunTarget = courseToWorld(a.startLocalX, 30, course.axisDeg);
+        const postGunTarget = courseToWorld(
+          startC.x + a.startLocalX,
+          startC.y + 30,
+          course.axisDeg
+        );
         const rawBrg = compensateHeadingForCurrent(
           bearingDeg(a.x, a.y, postGunTarget.x, postGunTarget.y),
           Math.max(1.5, a.waterSpeed * KTS_TO_MPS),
@@ -696,13 +745,27 @@ export function generateGhostFleet(
       const tau = targetWaterSpeed < a.waterSpeed ? 1.2 : 2.3;
       a.waterSpeed += (targetWaterSpeed - a.waterSpeed) * (1 - Math.exp(-SIM_DT / tau));
 
-      // Advance position with hull velocity + ocean current drift
+      // Advance position with hull velocity + ocean current drift (spatially scaled for Area 1/2)
       const prevX = a.x;
       const prevY = a.y;
+      const boatCurVec =
+        baseCurState && course.sanPedroAreaNumber
+          ? (() => {
+              const s = computeAreaCurrentScaling(baseCurState.speedKts, {
+                sanPedroAreaNumber: course.sanPedroAreaNumber,
+                originLat: course.originLat,
+                originLon: course.originLon,
+                x: a.x,
+                y: a.y,
+              });
+              const mps = s.speedKts * KTS_TO_MPS;
+              return { x: mps * baseCurUnit.ux, y: mps * baseCurUnit.uy };
+            })()
+          : curVec;
       const waterMps = a.waterSpeed * KTS_TO_MPS;
       const rad = degToRad(a.hdg);
-      const vx = waterMps * Math.sin(rad) + curVec.x;
-      const vy = waterMps * Math.cos(rad) + curVec.y;
+      const vx = waterMps * Math.sin(rad) + boatCurVec.x;
+      const vy = waterMps * Math.cos(rad) + boatCurVec.y;
       a.x += vx * SIM_DT;
       a.y += vy * SIM_DT;
       const sogMps = Math.hypot(vx, vy);

@@ -26,8 +26,8 @@ export interface FetchedWeatherSummary {
 
 export const DEFAULT_VENUE: VenueConfig = {
   name: 'San Pedro 2026-07-23 (LA28 Venue)',
-  originLat: 33.6792,
-  originLon: -118.2696,
+  originLat: 33.6915,
+  originLon: -118.2795,
   date: '2026-07-23',
   hour: 16,
   minute: 54,
@@ -35,8 +35,8 @@ export const DEFAULT_VENUE: VenueConfig = {
 
 export const SAN_PEDRO_2026_VENUE: VenueConfig = {
   name: 'San Pedro 2026-07-23 (LA28 Venue)',
-  originLat: 33.6792,
-  originLon: -118.2696,
+  originLat: 33.6915,
+  originLon: -118.2795,
   date: '2026-07-23',
   hour: 16,
   minute: 54,
@@ -145,7 +145,7 @@ export const SAN_PEDRO_OFFLINE_FALLBACK: WeatherConfig = {
   currentDirDeg: 112,
   waveHeightM: 0.6,
   raceStartHourFloat: 16.9,
-  hourlyMarine: synthesizeCoastalTidalSamples(33.6917, -118.2667, '2026-07-23'),
+  hourlyMarine: synthesizeCoastalTidalSamples(33.6915, -118.2795, '2026-07-23'),
   tideHeightM: 1.28,
   tideState: 'RISING',
   currentSource: 'tidal-fallback',
