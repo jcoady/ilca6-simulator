@@ -26,6 +26,7 @@ import {
   worldToCourse,
 } from './math';
 import { getIlca6PolarSpeed, getOptimalDownwindTwa, getOptimalUpwindTwa } from './polar';
+import { CurrentSpatialGrid } from './currentGrid';
 import { DEFAULT_WEATHER_CONFIG, getCurrentAt } from './wind';
 
 export const DIRTY_AIR_PENALTY = 0.78; // -22% speed penalty in dirty air
@@ -204,7 +205,8 @@ export function stepPlayerBoat(
   course: CourseConfig = COURSE,
   weather: WeatherConfig = DEFAULT_WEATHER_CONFIG,
   currentPhysicsEnabled: boolean = true,
-  manualSteerDt: number = dt
+  manualSteerDt: number = dt,
+  currentGrid?: CurrentSpatialGrid | null
 ): PlayerBoatState {
   if (dt <= 0) return prev;
 
@@ -277,6 +279,7 @@ export function stepPlayerBoat(
         originLon: course.originLon,
         x: prev.x,
         y: prev.y,
+        currentGrid,
       })
     : null;
   const curX = cur ? cur.cx : 0;

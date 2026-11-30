@@ -35,6 +35,7 @@ export interface BuildCourseOptions {
   originLon?: number;
   sanPedroAreaNumber?: SanPedroActiveArea | null;
   constrainToSf2a?: boolean;
+  constrainToIracema?: boolean;
 }
 
 const FORMAT_DISTANCE_PROFILE: Record<
@@ -157,11 +158,23 @@ const SF2A_CENTER_LAT = 33.6915;
 const SF2A_CENTER_LON = -118.2795;
 const SF2A_MAX_COURSE_RADIUS_M = 875;
 
+const IRACEMA_CENTER_LAT = -3.701417;
+const IRACEMA_CENTER_LON = -38.528033;
+const IRACEMA_MAX_COURSE_RADIUS_M = 975;
+
 function isNearSf2aCenter(lat?: number, lon?: number): boolean {
   if (typeof lat !== 'number' || typeof lon !== 'number') return false;
   const dy = (lat - SF2A_CENTER_LAT) * 111111;
   const dx = (lon - SF2A_CENTER_LON) * 111111 * Math.cos((SF2A_CENTER_LAT * Math.PI) / 180);
   return Math.hypot(dx, dy) <= 900;
+}
+
+function isNearIracemaCenter(lat?: number, lon?: number): boolean {
+  if (typeof lat !== 'number' || typeof lon !== 'number') return false;
+  const dy = (lat - IRACEMA_CENTER_LAT) * 111111;
+  const dx =
+    (lon - IRACEMA_CENTER_LON) * 111111 * Math.cos((IRACEMA_CENTER_LAT * Math.PI) / 180);
+  return Math.hypot(dx, dy) <= 1000;
 }
 
 function calculateBeatLengthWithExtraLap(
@@ -213,9 +226,10 @@ export function resolveFormatForSanPedroSf2a(
   format: CourseFormat,
   targetDurationMinutes: TargetRaceDuration,
   windSpeedKts: number,
-  insideSf2a: boolean
+  insideCircle: boolean,
+  maxBeatM: number = 1350
 ): { format: CourseFormat; upgradedFrom: CourseFormat | null } {
-  if (!insideSf2a) {
+  if (!insideCircle) {
     return { format, upgradedFrom: null };
   }
 
@@ -232,7 +246,7 @@ export function resolveFormatForSanPedroSf2a(
         targetDurationMinutes,
         windSpeedKts
       );
-      if (beat2Lap > 1350) {
+      if (beat2Lap > maxBeatM) {
         return { format: nextFmt, upgradedFrom: format };
       }
     }
@@ -264,6 +278,14 @@ export function buildCourse(options: BuildCourseOptions = {}): CourseConfig {
     options.constrainToSf2a ??
     (options.sanPedroAreaNumber === 2 &&
       isNearSf2aCenter(options.originLat, options.originLon));
+  const inIracema =
+    !inSf2a &&
+    (options.constrainToIracema ?? isNearIracemaCenter(options.originLat, options.originLon));
+  const maxCircleRadiusM = inSf2a
+    ? SF2A_MAX_COURSE_RADIUS_M
+    : inIracema
+    ? IRACEMA_MAX_COURSE_RADIUS_M
+    : null;
 
   const lineLength = format === 'LA28_SPRINT' ? 85 : 190;
 
@@ -419,13 +441,13 @@ export function buildCourse(options: BuildCourseOptions = {}): CourseConfig {
 
   let raw = buildRawMarks(beatLength, reachScale);
 
-  // Inside SF-2A (900m radius), keep course center locked on SF-2A while scaling
-  // laps / reach width / beatLength so every format fits cleanly inside 875m.
-  if (inSf2a) {
+  // Inside SF-2A (900m radius) or Fortaleza Iracema (1,000m radius), keep course center locked
+  // while scaling laps / reach width / beatLength so every format fits cleanly inside the racing circle.
+  if (maxCircleRadiusM !== null) {
     if (
       options.beatLengthOverride == null &&
       targetDurationMinutes === 48 &&
-      raw.maxRadius > SF2A_MAX_COURSE_RADIUS_M &&
+      raw.maxRadius > maxCircleRadiusM &&
       (format === 'O2' ||
         format === 'T2' ||
         format === 'W3' ||
@@ -443,21 +465,21 @@ export function buildCourse(options: BuildCourseOptions = {}): CourseConfig {
     }
 
     if (
-      raw.maxRadius > SF2A_MAX_COURSE_RADIUS_M &&
+      raw.maxRadius > maxCircleRadiusM &&
       (format === 'I2' || format === 'I3' || format === 'O2' || format === 'T2')
     ) {
       for (const candidateScale of [0.85, 0.72]) {
         reachScale = candidateScale;
         raw = buildRawMarks(beatLength, reachScale);
-        if (raw.maxRadius <= SF2A_MAX_COURSE_RADIUS_M) break;
+        if (raw.maxRadius <= maxCircleRadiusM) break;
       }
     }
 
-    if (options.beatLengthOverride == null && raw.maxRadius > SF2A_MAX_COURSE_RADIUS_M) {
-      for (let iter = 0; iter < 6 && raw.maxRadius > SF2A_MAX_COURSE_RADIUS_M; iter++) {
+    if (options.beatLengthOverride == null && raw.maxRadius > maxCircleRadiusM) {
+      for (let iter = 0; iter < 6 && raw.maxRadius > maxCircleRadiusM; iter++) {
         const scaled = Math.max(
           350,
-          Math.floor((beatLength * (SF2A_MAX_COURSE_RADIUS_M - 8)) / raw.maxRadius / 5) * 5
+          Math.floor((beatLength * (maxCircleRadiusM - 8)) / raw.maxRadius / 5) * 5
         );
         if (scaled >= beatLength) break;
         beatLength = scaled;

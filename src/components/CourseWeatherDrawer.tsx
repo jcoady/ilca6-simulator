@@ -16,6 +16,8 @@ import {
 import {
   CONDITION_PRESETS,
   fetchOpenMeteoConditions,
+  FORTALEZA_2026_VENUE,
+  FORTALEZA_OFFLINE_FALLBACK,
   GeocodingResult,
   PALMA_2026_VENUE,
   PALMA_OFFLINE_FALLBACK,
@@ -25,7 +27,9 @@ import {
 } from '../services/openMeteo';
 import { calculateBeatLengthForTargetDuration } from '../sim/course';
 import {
+  FORTALEZA_IRACEMA_AREA,
   getSanPedroAreaCenter,
+  isNearFortaleza,
   isNearSanPedro,
   resolveSanPedroActiveArea,
 } from '../services/shoreline';
@@ -237,6 +241,12 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
             const center = getSanPedroAreaCenter(area);
             return { ...targetVenue, originLat: center.lat, originLon: center.lon };
           })()
+        : isNearFortaleza(targetVenue.originLat, targetVenue.originLon)
+        ? {
+            ...targetVenue,
+            originLat: FORTALEZA_IRACEMA_AREA.lat,
+            originLon: FORTALEZA_IRACEMA_AREA.lon,
+          }
         : targetVenue;
       onApplySetup({
         format: formatOverride ?? draftFormat,
@@ -289,6 +299,13 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
       nextFormat,
       nextDuration
     );
+  };
+
+  const handleFortalezaPreset = async () => {
+    const nextVenue = { ...FORTALEZA_2026_VENUE };
+    setDraftVenue(nextVenue);
+    setSearchResults([]);
+    await handleFetchWeather(nextVenue, FORTALEZA_OFFLINE_FALLBACK, true);
   };
 
   const handleSelectSearchResult = async (res: GeocodingResult) => {
@@ -489,6 +506,16 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
                 >
                   <Compass className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">Palma, Mallorca (Princesa Sofía)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleFortalezaPreset}
+                  disabled={isFetchingWeather}
+                  className="sm:col-span-2 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-amber-400/15 hover:bg-amber-400/25 text-amber-300 border border-amber-400/50 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <Compass className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Fortaleza, Brazil (2027 Worlds • Iracema)</span>
                 </button>
               </div>
 
@@ -917,6 +944,12 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
                         originLon: center.lon,
                       };
                     })()
+                  : isNearFortaleza(draftVenue.originLat, draftVenue.originLon)
+                  ? {
+                      ...draftVenue,
+                      originLat: FORTALEZA_IRACEMA_AREA.lat,
+                      originLon: FORTALEZA_IRACEMA_AREA.lon,
+                    }
                   : draftVenue;
                 onApplySetup({
                   format: draftFormat,

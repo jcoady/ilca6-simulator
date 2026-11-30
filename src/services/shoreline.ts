@@ -156,6 +156,45 @@ export function isInSanPedroRacingArea(
   return detectSanPedroRacingArea(lat, lon) !== null;
 }
 
+/**
+ * 2027 ILCA 6 World Championships (Fortaleza, Brazil) — Iracema & Great Reef racing circles
+ */
+export const FORTALEZA_IRACEMA_AREA = {
+  label: 'IRACEMA',
+  subtitle: '2027 ILCA 6 WORLDS',
+  lat: -3.701417,
+  lon: -38.528033,
+  radiusM: 1000,
+} as const;
+
+export const FORTALEZA_GREAT_REEF_AREA = {
+  label: 'GREAT REEF',
+  lat: -3.6958,
+  lon: -38.5462,
+  radiusM: 1000,
+} as const;
+
+export function isNearFortaleza(lat: number, lon: number): boolean {
+  return lat >= -3.82 && lat <= -3.58 && lon >= -38.68 && lon <= -38.38;
+}
+
+export function isPointInFortalezaIracema(
+  lat: number,
+  lon: number,
+  marginM: number = 0
+): boolean {
+  const offset = latLonToMeters(
+    lat,
+    lon,
+    FORTALEZA_IRACEMA_AREA.lat,
+    FORTALEZA_IRACEMA_AREA.lon
+  );
+  return (
+    Math.hypot(offset.x, offset.y) <=
+    Math.max(0, FORTALEZA_IRACEMA_AREA.radiusM - marginM)
+  );
+}
+
 const TSS_SEAMARK_TYPES = new Set([
   'separation_lane',
   'separation_zone',
@@ -234,6 +273,8 @@ export interface GeoPoint {
 
 export interface ShorePolyline {
   isCoastline: boolean;
+  isStructure?: boolean;
+  isClosedLand?: boolean;
   points: GeoPoint[];
 }
 
@@ -247,6 +288,7 @@ export interface LocalSegment {
   minY: number;
   maxY: number;
   isCoastline: boolean;
+  isStructure?: boolean;
 }
 
 interface LocalShippingZone {
@@ -281,6 +323,7 @@ export interface SolvedCoursePlacement {
   inSanPedroRacingArea: boolean;
   sanPedroAreaNumber: SanPedroActiveArea | null;
   inSf2ACircle: boolean;
+  inIracemaCircle: boolean;
   insideRacingAreaBox: boolean;
   nudgedMeters: number;
   beatSteppedDown: boolean;
@@ -438,6 +481,21 @@ out geom;`;
         }
 
         const isCoast = el.tags?.natural === 'coastline';
+        const isStructure = Boolean(
+          el.tags?.man_made ||
+            seamarkType === 'breakwater' ||
+            seamarkType === 'groin' ||
+            seamarkType === 'rock' ||
+            seamarkType === 'obstruction'
+        );
+        const isLandArea =
+          el.tags?.natural === 'land' ||
+          el.tags?.natural === 'rock' ||
+          el.tags?.natural === 'beach' ||
+          el.tags?.man_made === 'pier' ||
+          el.tags?.man_made === 'breakwater' ||
+          el.tags?.man_made === 'quay';
+
         if (
           el.type === 'node' &&
           typeof el.lat === 'number' &&
@@ -445,6 +503,7 @@ out geom;`;
         ) {
           polylines.push({
             isCoastline: false,
+            isStructure,
             points: [{ lat: el.lat, lon: el.lon }],
           });
         } else if (
@@ -452,9 +511,13 @@ out geom;`;
           Array.isArray(el.geometry) &&
           el.geometry.length >= 2
         ) {
+          const pts = el.geometry.map((g) => ({ lat: g.lat, lon: g.lon }));
+          const closedLand = isLandArea && isClosedGeoRing(pts);
           polylines.push({
             isCoastline: isCoast,
-            points: el.geometry.map((g) => ({ lat: g.lat, lon: g.lon })),
+            isStructure,
+            isClosedLand: closedLand,
+            points: pts,
           });
         } else if (el.type === 'relation' && Array.isArray(el.members)) {
           for (const m of el.members) {
@@ -463,9 +526,13 @@ out geom;`;
               Array.isArray(m.geometry) &&
               m.geometry.length >= 2
             ) {
+              const pts = m.geometry.map((g) => ({ lat: g.lat, lon: g.lon }));
+              const closedLand = isLandArea && isClosedGeoRing(pts);
               polylines.push({
                 isCoastline: isCoast,
-                points: m.geometry.map((g) => ({ lat: g.lat, lon: g.lon })),
+                isStructure,
+                isClosedLand: closedLand,
+                points: pts,
               });
             } else if (
               m.type === 'node' &&
@@ -474,6 +541,7 @@ out geom;`;
             ) {
               polylines.push({
                 isCoastline: false,
+                isStructure,
                 points: [{ lat: m.lat, lon: m.lon }],
               });
             }
@@ -530,6 +598,7 @@ export function polylinesToLocalSegments(
         minY: p.y,
         maxY: p.y,
         isCoastline: false,
+        isStructure: poly.isStructure,
       });
       continue;
     }
@@ -558,6 +627,7 @@ export function polylinesToLocalSegments(
           minY: Math.min(a.y, b.y),
           maxY: Math.max(a.y, b.y),
           isCoastline: poly.isCoastline,
+          isStructure: poly.isStructure,
         });
       }
     }
@@ -632,7 +702,7 @@ function shippingZonesToLocal(
   return local;
 }
 
-function pointToSegmentInfo(
+export function pointToSegmentInfo(
   px: number,
   py: number,
   ax: number,
@@ -653,7 +723,7 @@ function pointToSegmentInfo(
   return { dist: Math.hypot(px - cx, py - cy), cx, cy, t };
 }
 
-function isPointInPolygon(px: number, py: number, poly: Point2D[]): boolean {
+export function isPointInPolygon(px: number, py: number, poly: Point2D[]): boolean {
   let inside = false;
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
     const xi = poly[i].x;
@@ -672,7 +742,7 @@ function isPointInPolygon(px: number, py: number, poly: Point2D[]): boolean {
 /**
  * Uses OpenStreetMap's natural=coastline Right-Hand Rule (left of way = water, right = land).
  */
-function isPointOnWaterSideCoastline(
+export function isPointOnWaterSideCoastline(
   px: number,
   py: number,
   coastSegments: LocalSegment[]
@@ -792,10 +862,16 @@ function evaluateCandidateClearance(
         insideBox = false;
         break;
       }
+    }
+  }
+
+  if (insideBox && circleConstraint) {
+    for (let i = 0; i < basePoints.length; i++) {
+      const px = basePoints[i].x + dx;
+      const py = basePoints[i].y + dy;
       if (
-        circleConstraint &&
         Math.hypot(px - circleConstraint.centerX, py - circleConstraint.centerY) >
-          circleConstraint.radiusM
+        circleConstraint.radiusM
       ) {
         insideBox = false;
         break;
@@ -960,6 +1036,7 @@ export function solveCourseWithShoreClearance(params: {
   checkMapWater?: MapWaterChecker;
   designatedArea?: SanPedroActiveArea | null;
   constrainToSf2a?: boolean;
+  constrainToIracema?: boolean;
 }): SolvedCoursePlacement {
   const {
     courseOptions,
@@ -971,17 +1048,23 @@ export function solveCourseWithShoreClearance(params: {
     checkMapWater,
     designatedArea,
     constrainToSf2a,
+    constrainToIracema,
   } = params;
 
   const activeAreaNum: SanPedroActiveArea | null =
     designatedArea === 1 || designatedArea === 2
       ? designatedArea
       : detectSanPedroRacingArea(originLat, originLon);
+  const useIracemaConstraint =
+    activeAreaNum === null &&
+    isNearFortaleza(originLat, originLon) &&
+    (constrainToIracema ?? isPointInFortalezaIracema(originLat, originLon));
   const inDesignatedArea = activeAreaNum !== null;
+  const hasShoreOverride = inDesignatedArea || useIracemaConstraint;
 
-  // Inside a designated Racing Area (Area 1 or Area 2), override the 1,000m shore/breakwater
-  // rule so the solver keeps the course inside the official Racing Area while remaining on water (>= 40m from shore/breakwater).
-  const shoreBuffer = inDesignatedArea
+  // Inside a designated Racing Area (San Pedro Area 1/2 or Fortaleza Iracema), override the 1,000m
+  // shore/breakwater rule so the solver keeps the course inside the official racing circle while staying on water (>= 40m from shore/groynes).
+  const shoreBuffer = hasShoreOverride
     ? DESIGNATED_RACING_AREA_SHORE_BUFFER_METERS
     : SHORE_BUFFER_METERS;
   const tssBuffer = inDesignatedArea
@@ -1068,16 +1151,48 @@ export function solveCourseWithShoreClearance(params: {
     return true;
   };
 
+  const iracemaLocalCenter = latLonToMeters(
+    FORTALEZA_IRACEMA_AREA.lat,
+    FORTALEZA_IRACEMA_AREA.lon,
+    originLat,
+    originLon
+  );
+  const activeCircleConstraint: LocalCircleConstraint | undefined = useSf2aConstraint
+    ? sf2aCircle
+    : useIracemaConstraint
+    ? {
+        centerX: iracemaLocalCenter.x,
+        centerY: iracemaLocalCenter.y,
+        radiusM: FORTALEZA_IRACEMA_AREA.radiusM - 10,
+      }
+    : undefined;
+
+  const checkInIracemaCircle = (pts: Point2D[], dx: number, dy: number): boolean => {
+    if (!isNearFortaleza(originLat, originLon)) return false;
+    for (let i = 0; i < pts.length; i++) {
+      const px = pts[i].x + dx;
+      const py = pts[i].y + dy;
+      if (
+        Math.hypot(px - iracemaLocalCenter.x, py - iracemaLocalCenter.y) >
+        FORTALEZA_IRACEMA_AREA.radiusM
+      ) {
+        return false;
+      }
+    }
+    return true;
+  };
+
   const initialCourse = buildCourse({
     ...courseOptions,
     originLat,
     originLon,
     sanPedroAreaNumber: activeAreaNum,
     constrainToSf2a: useSf2aConstraint,
+    constrainToIracema: useIracemaConstraint,
   });
 
   if (
-    !inDesignatedArea &&
+    !hasShoreOverride &&
     segments.length === 0 &&
     localShipping.length === 0 &&
     !checkMapWater
@@ -1092,6 +1207,7 @@ export function solveCourseWithShoreClearance(params: {
         inSanPedroRacingArea: false,
         sanPedroAreaNumber: null,
         inSf2ACircle: false,
+        inIracemaCircle: false,
         insideRacingAreaBox: true,
         shoreNudgedMeters: 0,
       },
@@ -1103,6 +1219,7 @@ export function solveCourseWithShoreClearance(params: {
       inSanPedroRacingArea: false,
       sanPedroAreaNumber: null,
       inSf2ACircle: false,
+      inIracemaCircle: false,
       insideRacingAreaBox: true,
       nudgedMeters: 0,
       beatSteppedDown: false,
@@ -1144,11 +1261,13 @@ export function solveCourseWithShoreClearance(params: {
             originLon,
             sanPedroAreaNumber: activeAreaNum,
             constrainToSf2a: useSf2aConstraint,
+            constrainToIracema: useIracemaConstraint,
           });
     const basePoints = getCourseClearancePoints(candCourse);
 
-    const isLockedSf2aCenter =
-      Boolean(sf2aCircle) && Math.hypot(sf2aLocalCenter.x, sf2aLocalCenter.y) < 5;
+    const isLockedCircleCenter =
+      (Boolean(sf2aCircle) && Math.hypot(sf2aLocalCenter.x, sf2aLocalCenter.y) < 5) ||
+      (useIracemaConstraint && Math.hypot(iracemaLocalCenter.x, iracemaLocalCenter.y) < 5);
 
     // 1. Check original anchor (dx = 0, dy = 0)
     const zeroEval = evaluateCandidateClearance(
@@ -1163,8 +1282,8 @@ export function solveCourseWithShoreClearance(params: {
       shoreBuffer,
       tssBuffer,
       racingAreaPoly,
-      isLockedSf2aCenter ? undefined : checkMapWater,
-      sf2aCircle
+      isLockedCircleCenter ? undefined : checkMapWater,
+      activeCircleConstraint
     );
 
     const zeroClear =
@@ -1184,6 +1303,7 @@ export function solveCourseWithShoreClearance(params: {
         ? Math.round(zeroEval.minTssDist)
         : null;
       const inSf2A = checkInSf2aCircle(basePoints, 0, 0);
+      const inIracema = checkInIracemaCircle(basePoints, 0, 0);
       return {
         course: {
           ...candCourse,
@@ -1193,6 +1313,7 @@ export function solveCourseWithShoreClearance(params: {
           inSanPedroRacingArea: inDesignatedArea,
           sanPedroAreaNumber: activeAreaNum,
           inSf2ACircle: inSf2A,
+          inIracemaCircle: inIracema,
           insideRacingAreaBox: true,
           shoreNudgedMeters: 0,
         },
@@ -1204,6 +1325,7 @@ export function solveCourseWithShoreClearance(params: {
         inSanPedroRacingArea: inDesignatedArea,
         sanPedroAreaNumber: activeAreaNum,
         inSf2ACircle: inSf2A,
+        inIracemaCircle: inIracema,
         insideRacingAreaBox: true,
         nudgedMeters: 0,
         beatSteppedDown: bIdx > 0,
@@ -1224,16 +1346,14 @@ export function solveCourseWithShoreClearance(params: {
       };
     }
 
-    if (inDesignatedArea && racingAreaPoly) {
-      // When anchored at SF-2A center (33.6915, -118.2795), keep the course center locked
-      // on (33.6915, -118.2795) — never nudge off-center; step down beatLength if any mark
-      // exceeds the 900m SF-2A radius.
-      if (sf2aCircle && Math.hypot(sf2aLocalCenter.x, sf2aLocalCenter.y) < 5) {
-        if (beatLen > minBeatFloor) {
-          continue;
-        }
-        break;
+    if (isLockedCircleCenter) {
+      if (beatLen > minBeatFloor) {
+        continue;
       }
+      break;
+    }
+
+    if (inDesignatedArea && racingAreaPoly) {
 
       // Constrained search strictly inside the active San Pedro Racing Area polygon (and SF-2A circle when active)
       let cMinX = Infinity;
@@ -1386,6 +1506,7 @@ export function solveCourseWithShoreClearance(params: {
               inSanPedroRacingArea: true,
               sanPedroAreaNumber: activeAreaNum,
               inSf2ACircle: inSf2A,
+              inIracemaCircle: false,
               insideRacingAreaBox: true,
               shoreNudgedMeters: nudgedMeters,
             },
@@ -1397,6 +1518,7 @@ export function solveCourseWithShoreClearance(params: {
             inSanPedroRacingArea: true,
             sanPedroAreaNumber: activeAreaNum,
             inSf2ACircle: inSf2A,
+            inIracemaCircle: false,
             insideRacingAreaBox: true,
             nudgedMeters,
             beatSteppedDown: bIdx > 0,
@@ -1493,6 +1615,7 @@ export function solveCourseWithShoreClearance(params: {
             inSanPedroRacingArea: false,
             sanPedroAreaNumber: null,
             inSf2ACircle: false,
+            inIracemaCircle: false,
             insideRacingAreaBox: true,
             shoreNudgedMeters: nudgedMeters,
           },
@@ -1504,6 +1627,7 @@ export function solveCourseWithShoreClearance(params: {
           inSanPedroRacingArea: false,
           sanPedroAreaNumber: null,
           inSf2ACircle: false,
+          inIracemaCircle: false,
           insideRacingAreaBox: true,
           nudgedMeters,
           beatSteppedDown: bIdx > 0,
@@ -1524,8 +1648,17 @@ export function solveCourseWithShoreClearance(params: {
     insideBox: true,
     beatSteppedDown: false,
   };
-  const nudged = metersToLatLon(best.dx, best.dy, originLat, originLon);
   const nudgedMeters = Math.round(Math.hypot(best.dx, best.dy));
+  const outLat =
+    nudgedMeters === 0
+      ? originLat
+      : Math.round(metersToLatLon(best.dx, best.dy, originLat, originLon).lat * 100000) /
+        100000;
+  const outLon =
+    nudgedMeters === 0
+      ? originLon
+      : Math.round(metersToLatLon(best.dx, best.dy, originLat, originLon).lon * 100000) /
+        100000;
   const reportedDist =
     segments.length > 0 && Number.isFinite(best.minDist)
       ? Math.round(best.minDist)
@@ -1535,11 +1668,9 @@ export function solveCourseWithShoreClearance(params: {
   const reportedTssDist = Number.isFinite(best.minTssDist)
     ? Math.round(best.minTssDist)
     : null;
-  const fallbackInSf2A = checkInSf2aCircle(
-    getCourseClearancePoints(best.course),
-    best.dx,
-    best.dy
-  );
+  const bestPts = getCourseClearancePoints(best.course);
+  const fallbackInSf2A = checkInSf2aCircle(bestPts, best.dx, best.dy);
+  const fallbackInIracema = checkInIracemaCircle(bestPts, best.dx, best.dy);
 
   return {
     course: {
@@ -1550,17 +1681,19 @@ export function solveCourseWithShoreClearance(params: {
       inSanPedroRacingArea: inDesignatedArea,
       sanPedroAreaNumber: activeAreaNum,
       inSf2ACircle: fallbackInSf2A,
+      inIracemaCircle: fallbackInIracema,
       insideRacingAreaBox: best.insideBox,
       shoreNudgedMeters: nudgedMeters,
     },
-    originLat: Math.round(nudged.lat * 100000) / 100000,
-    originLon: Math.round(nudged.lon * 100000) / 100000,
+    originLat: outLat,
+    originLon: outLon,
     minShoreDistMeters: reportedDist,
     minTssDistMeters: reportedTssDist,
     outsideTss: best.outsideTss,
     inSanPedroRacingArea: inDesignatedArea,
     sanPedroAreaNumber: activeAreaNum,
     inSf2ACircle: fallbackInSf2A,
+    inIracemaCircle: fallbackInIracema,
     insideRacingAreaBox: best.insideBox,
     nudgedMeters,
     beatSteppedDown: best.beatSteppedDown,

@@ -139,6 +139,7 @@ export interface CourseConfig {
   inSanPedroRacingArea?: boolean;
   sanPedroAreaNumber?: SanPedroActiveArea | null;
   inSf2ACircle?: boolean;
+  inIracemaCircle?: boolean;
   insideRacingAreaBox?: boolean;
   shoreNudgedMeters?: number;
   shoreChecking?: boolean;

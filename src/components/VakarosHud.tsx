@@ -508,6 +508,36 @@ export const VakarosHud: React.FC<VakarosHudProps> = ({
                   );
                 }
 
+                if (course.inIracemaCircle) {
+                  const shoreOk =
+                    course.minShoreDistMeters == null ||
+                    course.minShoreDistMeters >= 40;
+                  const shoreLabel =
+                    course.minShoreDistMeters != null
+                      ? `Min shore/groyne: ${Math.round(course.minShoreDistMeters)} m`
+                      : 'Shore/groyne check ready';
+                  const tip = `2027 ILCA 6 Worlds · Iracema Circle (1,000m) · ${shoreLabel}`;
+                  return (
+                    <div title={tip} className="text-right leading-tight">
+                      <div className="font-mono tabular-nums text-[10px] font-semibold text-emerald-400">
+                        In Iracema Circle ✓ (2027 Worlds)
+                      </div>
+                      <div
+                        className={`font-mono tabular-nums text-[10px] font-semibold mt-0.5 ${
+                          shoreOk ? 'text-emerald-400' : 'text-amber-400'
+                        }`}
+                      >
+                        {shoreOk
+                          ? 'Shore Override (≥ 40m) ✓'
+                          : 'Too Close to Shore/Groyne (< 40m)'}
+                      </div>
+                      <div className="font-mono tabular-nums text-[10px] text-slate-400 mt-0.5">
+                        {shoreLabel}
+                      </div>
+                    </div>
+                  );
+                }
+
                 const shoreOk =
                   course.minShoreDistMeters == null ||
                   course.minShoreDistMeters > 1000;

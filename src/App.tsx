@@ -14,8 +14,10 @@ import {
   detectSanPedroRacingArea,
   fetchShorelinePolylines,
   filterShippingZonesForVenue,
+  FORTALEZA_IRACEMA_AREA,
   getCachedShorelinePolylines,
   getSanPedroAreaCenter,
+  isNearFortaleza,
   isNearSanPedro,
   isPointInSanPedroSf2a,
   resolveSanPedroActiveArea,
@@ -27,6 +29,7 @@ import {
   getDistanceToStartLine,
   resolveFormatForSanPedroSf2a,
 } from './sim/course';
+import { buildCurrentSpatialGrid, CurrentSpatialGrid } from './sim/currentGrid';
 import {
   generateGhostFleet,
   getFleetSimEndTime,
@@ -82,6 +85,7 @@ export default function App() {
     inSanPedroRacingArea: boolean;
     sanPedroAreaNumber: SanPedroActiveArea | null;
     inSf2ACircle: boolean;
+    inIracemaCircle: boolean;
     insideRacingAreaBox: boolean;
     shoreNudgedMeters: number;
     shoreChecking: boolean;
@@ -92,10 +96,12 @@ export default function App() {
     inSanPedroRacingArea: true,
     sanPedroAreaNumber: 2,
     inSf2ACircle: true,
+    inIracemaCircle: false,
     insideRacingAreaBox: true,
     shoreNudgedMeters: 0,
     shoreChecking: true,
   });
+  const [currentGrid, setCurrentGrid] = useState<CurrentSpatialGrid | null>(null);
   const [overpassShippingZones, setOverpassShippingZones] = useState<ShippingZoneGeo[]>([]);
   const activeShippingZones = useMemo(
     () =>
@@ -139,6 +145,10 @@ export default function App() {
     (sanPedroAreaMode === 'area2' ||
       isPointInSanPedroSf2a(venue.originLat, venue.originLon));
 
+  const activeInIracema =
+    !isNearSanPedro(venue.originLat, venue.originLon) &&
+    isNearFortaleza(venue.originLat, venue.originLon);
+
   const baseCourse = useMemo(
     () =>
       buildCourse({
@@ -153,6 +163,7 @@ export default function App() {
         originLon: venue.originLon,
         sanPedroAreaNumber: activeSanPedroArea,
         constrainToSf2a: activeInSf2a,
+        constrainToIracema: activeInIracema,
       }),
     [
       courseFormat,
@@ -166,13 +177,15 @@ export default function App() {
       venue.originLon,
       activeSanPedroArea,
       activeInSf2a,
+      activeInIracema,
     ]
   );
 
-  // Pre-generate ghost fleet whenever course geometry, weather, or current physics toggle changes
+  // Pre-generate ghost fleet whenever course geometry, weather, spatial current grid, or physics toggle changes
   const ghostFleet = useMemo(
-    () => generateGhostFleet(baseCourse, weather, toggles.currentPhysics),
-    [baseCourse, weather, toggles.currentPhysics]
+    () =>
+      generateGhostFleet(baseCourse, weather, toggles.currentPhysics, currentGrid),
+    [baseCourse, weather, toggles.currentPhysics, currentGrid]
   );
 
   const dynamicSimEndTime = useMemo(
@@ -190,6 +203,7 @@ export default function App() {
       inSanPedroRacingArea: shoreMeta.inSanPedroRacingArea,
       sanPedroAreaNumber: shoreMeta.sanPedroAreaNumber,
       inSf2ACircle: shoreMeta.inSf2ACircle,
+      inIracemaCircle: shoreMeta.inIracemaCircle,
       insideRacingAreaBox: shoreMeta.insideRacingAreaBox,
       shoreNudgedMeters: shoreMeta.shoreNudgedMeters,
       shoreChecking: shoreMeta.shoreChecking,
@@ -225,12 +239,14 @@ export default function App() {
   const courseRef = useRef(course);
   const weatherRef = useRef(weather);
   const ghostFleetRef = useRef(ghostFleet);
+  const currentGridRef = useRef<CurrentSpatialGrid | null>(currentGrid);
   const currentPhysicsRef = useRef<boolean>(toggles.currentPhysics);
   const userModifiedWeatherRef = useRef<boolean>(false);
 
   courseRef.current = course;
   weatherRef.current = weather;
   ghostFleetRef.current = ghostFleet;
+  currentGridRef.current = currentGrid;
   currentPhysicsRef.current = toggles.currentPhysics;
 
   const keysRef = useRef<{ left: boolean; right: boolean }>({
@@ -381,7 +397,8 @@ export default function App() {
             curCourse,
             curWeather,
             currentPhysicsRef.current,
-            manualSubDt
+            manualSubDt,
+            currentGridRef.current
           );
           curT += subDt;
           recordSnapshot(curT, curPlayer);
@@ -477,7 +494,9 @@ export default function App() {
               dt,
               curCourse,
               curWeather,
-              currentPhysicsRef.current
+              currentPhysicsRef.current,
+              dt,
+              currentGridRef.current
             );
             curT += dt;
             recordSnapshot(curT, curPlayer);
@@ -581,6 +600,7 @@ export default function App() {
       weatherSnapshot: WeatherConfig;
       designatedArea?: SanPedroActiveArea | null;
       constrainToSf2a?: boolean;
+      constrainToIracema?: boolean;
       formatUpgradedNote?: string | null;
     }) => {
       const reqId = ++placementReqRef.current;
@@ -621,11 +641,22 @@ export default function App() {
         overpassOk: fetchRes.overpassOk,
         designatedArea: params.designatedArea,
         constrainToSf2a: params.constrainToSf2a,
+        constrainToIracema: params.constrainToIracema,
         checkMapWater: (lat, lon, ringRadiusM) =>
           mapSyncRef.current?.checkWaterAtLatLon(lat, lon, ringRadiusM) ?? null,
       });
 
       if (reqId !== placementReqRef.current) return;
+
+      const spatialGrid =
+        fetchRes.polylines.length > 0
+          ? buildCurrentSpatialGrid(
+              fetchRes.polylines,
+              solved.originLat,
+              solved.originLon
+            )
+          : null;
+      setCurrentGrid(spatialGrid);
 
       setShoreMeta({
         minShoreDistMeters: solved.minShoreDistMeters,
@@ -634,6 +665,7 @@ export default function App() {
         inSanPedroRacingArea: solved.inSanPedroRacingArea,
         sanPedroAreaNumber: solved.sanPedroAreaNumber,
         inSf2ACircle: solved.inSf2ACircle,
+        inIracemaCircle: solved.inIracemaCircle,
         insideRacingAreaBox: solved.insideRacingAreaBox,
         shoreNudgedMeters: solved.nudgedMeters,
         shoreChecking: false,
@@ -671,7 +703,9 @@ export default function App() {
         }
         if (solved.nudgedMeters > 5) {
           parts.push(
-            solved.inSanPedroRacingArea
+            solved.inIracemaCircle
+              ? `Centered inside Iracema Circle`
+              : solved.inSanPedroRacingArea
               ? solved.inSf2ACircle
                 ? `Centered inside SF-2A`
                 : `Course centered (${solved.nudgedMeters}m) inside RACING AREA ${
@@ -693,6 +727,8 @@ export default function App() {
                 : 'near shipping lane / TSS'
             })`
           );
+        } else if (solved.inIracemaCircle) {
+          showShoreToast(`${parts.join(' & ')} · Iracema 2027 Worlds`);
         } else if (solved.inSanPedroRacingArea) {
           showShoreToast(
             `${parts.join(' & ')} · clear of Shipping Channel`
@@ -720,6 +756,7 @@ export default function App() {
       } else if (
         params.showNudgeToast &&
         !solved.inSanPedroRacingArea &&
+        !solved.inIracemaCircle &&
         solved.minShoreDistMeters != null &&
         solved.minShoreDistMeters <= 1000
       ) {
@@ -823,6 +860,9 @@ export default function App() {
         params.venue.originLat,
         params.venue.originLon
       );
+      const nearFortaleza =
+        !nearSanPedro &&
+        isNearFortaleza(params.venue.originLat, params.venue.originLon);
       const designatedArea = nearSanPedro
         ? resolveSanPedroActiveArea({
             mode: params.sanPedroAreaMode,
@@ -838,6 +878,12 @@ export default function App() {
               const c = getSanPedroAreaCenter(designatedArea);
               return { ...params.venue, originLat: c.lat, originLon: c.lon };
             })()
+          : nearFortaleza
+          ? {
+              ...params.venue,
+              originLat: FORTALEZA_IRACEMA_AREA.lat,
+              originLon: FORTALEZA_IRACEMA_AREA.lon,
+            }
           : params.venue;
 
       const insideSf2a =
@@ -848,11 +894,14 @@ export default function App() {
         params.format,
         params.targetDurationMinutes,
         params.weather.windSpeedKts,
-        insideSf2a
+        insideSf2a || nearFortaleza,
+        nearFortaleza ? 1650 : 1350
       );
       const resolvedFormat = sf2aFmt.format;
       const formatUpgradedNote = sf2aFmt.upgradedFrom
-        ? `Auto-switched ${sf2aFmt.upgradedFrom} → ${resolvedFormat} (3 beats to fit SF-2A)`
+        ? `Auto-switched ${sf2aFmt.upgradedFrom} → ${resolvedFormat} (3 ${
+            nearFortaleza ? 'laps to fit Iracema' : 'beats to fit SF-2A'
+          })`
         : null;
 
       const nextCourse = buildCourse({
@@ -866,6 +915,7 @@ export default function App() {
         originLon: targetVenue.originLon,
         sanPedroAreaNumber: designatedArea,
         constrainToSf2a: insideSf2a,
+        constrainToIracema: nearFortaleza,
       });
       const wind0 = getWindAt(SIM_START_TIME, params.weather);
       const fresh = createInitialPlayerState(wind0, nextCourse);
@@ -882,6 +932,7 @@ export default function App() {
         inSanPedroRacingArea: designatedArea !== null,
         sanPedroAreaNumber: designatedArea,
         inSf2ACircle: insideSf2a,
+        inIracemaCircle: nearFortaleza,
         insideRacingAreaBox: true,
         shoreNudgedMeters: 0,
         shoreChecking: true,
@@ -913,6 +964,7 @@ export default function App() {
         weatherSnapshot: params.weather,
         designatedArea,
         constrainToSf2a: insideSf2a,
+        constrainToIracema: nearFortaleza,
         formatUpgradedNote,
       });
     },
@@ -1068,6 +1120,8 @@ export default function App() {
       setBeatLengthOverride(undefined);
 
       const nearSanPedro = isNearSanPedro(venue.originLat, venue.originLon);
+      const nearFortaleza =
+        !nearSanPedro && isNearFortaleza(venue.originLat, venue.originLon);
       let nextLat = venue.originLat;
       let nextLon = venue.originLon;
       let designatedArea: SanPedroActiveArea | null =
@@ -1097,6 +1151,16 @@ export default function App() {
             }));
           }
         }
+      } else if (nearFortaleza) {
+        nextLat = FORTALEZA_IRACEMA_AREA.lat;
+        nextLon = FORTALEZA_IRACEMA_AREA.lon;
+        if (nextLat !== venue.originLat || nextLon !== venue.originLon) {
+          setVenue((prev) => ({
+            ...prev,
+            originLat: nextLat,
+            originLon: nextLon,
+          }));
+        }
       }
 
       const insideSf2a =
@@ -1106,11 +1170,14 @@ export default function App() {
         courseFormat,
         nextDuration,
         weather.windSpeedKts,
-        insideSf2a
+        insideSf2a || nearFortaleza,
+        nearFortaleza ? 1650 : 1350
       );
       const resolvedFormat = sf2aFmt.format;
       const formatUpgradedNote = sf2aFmt.upgradedFrom
-        ? `Auto-switched ${sf2aFmt.upgradedFrom} → ${resolvedFormat} (to fit SF-2A)`
+        ? `Auto-switched ${sf2aFmt.upgradedFrom} → ${resolvedFormat} (to fit ${
+            nearFortaleza ? 'Iracema' : 'SF-2A'
+          })`
         : null;
 
       if (resolvedFormat !== courseFormat) {
@@ -1128,6 +1195,7 @@ export default function App() {
         originLon: nextLon,
         sanPedroAreaNumber: designatedArea,
         constrainToSf2a: insideSf2a,
+        constrainToIracema: nearFortaleza,
       });
       const wind0 = getWindAt(SIM_START_TIME, weather);
       const fresh = createInitialPlayerState(wind0, nextCourse);
@@ -1139,6 +1207,7 @@ export default function App() {
         inSanPedroRacingArea: designatedArea !== null,
         sanPedroAreaNumber: designatedArea,
         inSf2ACircle: insideSf2a,
+        inIracemaCircle: nearFortaleza,
         insideRacingAreaBox: true,
         shoreNudgedMeters: 0,
         shoreChecking: true,
@@ -1169,6 +1238,7 @@ export default function App() {
         weatherSnapshot: weather,
         designatedArea,
         constrainToSf2a: insideSf2a,
+        constrainToIracema: nearFortaleza,
         formatUpgradedNote,
       });
     },
@@ -1241,6 +1311,7 @@ export default function App() {
     originLon: venue.originLon,
     x: player.x,
     y: player.y,
+    currentGrid,
   });
   const ghosts = getGhostStatesAt(ghostFleet, raceTime, course.simEndTime);
   const ghostTrails = ghostFleet.map((track) =>
@@ -1347,7 +1418,9 @@ export default function App() {
         ghosts={ghosts}
         ghostTrails={ghostTrails}
         wind={wind}
+        weather={weather}
         current={current}
+        currentGrid={currentGrid}
         outerCurrentSpeedKts={outerCurrent.speedKts}
         toggles={toggles}
         topGhostBadges={topGhostBadges}

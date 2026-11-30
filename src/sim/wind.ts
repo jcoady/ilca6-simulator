@@ -1,4 +1,5 @@
 import { CurrentState, Point2D, TideState, WeatherConfig, WindState } from '../types/regatta';
+import { CurrentSpatialGrid, sampleCurrentSpatialGrid } from './currentGrid';
 import {
   clamp,
   degToRad,
@@ -65,6 +66,7 @@ export interface CurrentSpatialContext {
   originLon?: number;
   x?: number;
   y?: number;
+  currentGrid?: CurrentSpatialGrid | null;
 }
 
 /**
@@ -180,19 +182,53 @@ export function getCurrentAt(
     }
   }
 
-  const scaled = computeAreaCurrentScaling(rawSpeedKts, context);
-  const mps = Math.max(0, scaled.speedKts) * KTS_TO_MPS;
-  const rad = degToRad(dirDeg);
+  const areaScaled = computeAreaCurrentScaling(rawSpeedKts, context);
+  let finalSpeedKts = areaScaled.speedKts;
+  let finalDirDeg = normalize360(dirDeg);
+  let finalScaleFactor = areaScaled.scaleFactor;
+
+  if (
+    context?.currentGrid &&
+    context.currentGrid.hasShoreData &&
+    typeof context.x === 'number' &&
+    typeof context.y === 'number'
+  ) {
+    const gridSample = sampleCurrentSpatialGrid(
+      context.currentGrid,
+      context.x,
+      context.y,
+      rawSpeedKts,
+      dirDeg
+    );
+    if (!gridSample.isWater) {
+      finalSpeedKts = 0;
+      finalScaleFactor = 0;
+    } else {
+      finalDirDeg = gridSample.dirDeg;
+      if (context.sanPedroAreaNumber === 1) {
+        // Keep San Pedro Area 1 inner-harbor cap (~0.10-0.25 kts) while honoring nearshore taper/deflection
+        const innerCap = areaScaled.speedKts;
+        finalSpeedKts = Math.min(innerCap, gridSample.speedKts);
+        finalScaleFactor = rawSpeedKts > 0 ? finalSpeedKts / rawSpeedKts : 0;
+      } else {
+        finalSpeedKts = gridSample.speedKts;
+        finalScaleFactor = gridSample.scaleFactor;
+      }
+    }
+  }
+
+  const mps = Math.max(0, finalSpeedKts) * KTS_TO_MPS;
+  const rad = degToRad(finalDirDeg);
   return {
-    speedKts: scaled.speedKts,
-    dirDeg: normalize360(dirDeg),
+    speedKts: finalSpeedKts,
+    dirDeg: finalDirDeg,
     cx: mps * Math.sin(rad),
     cy: mps * Math.cos(rad),
     tideHeightM,
     tideState,
     source,
-    scaleFactor: scaled.scaleFactor,
-    basinNote: scaled.basinNote,
+    scaleFactor: finalScaleFactor,
+    basinNote: areaScaled.basinNote,
   };
 }
 

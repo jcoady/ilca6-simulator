@@ -175,6 +175,30 @@ export const PALMA_OFFLINE_FALLBACK: WeatherConfig = {
   currentSource: 'tidal-fallback',
 };
 
+export const FORTALEZA_2026_VENUE: VenueConfig = {
+  name: 'Fortaleza, Brazil (2027 Worlds • Iracema)',
+  originLat: -3.701417,
+  originLon: -38.528033,
+  date: '2026-11-08',
+  hour: 14,
+  minute: 0,
+};
+
+export const FORTALEZA_OFFLINE_FALLBACK: WeatherConfig = {
+  windDir: 115,
+  windSpeedKts: 16.0,
+  gustsKts: 19.5,
+  oscillationDeg: 6.5,
+  currentSpeedKts: 0.85,
+  currentDirDeg: 295,
+  waveHeightM: 1.1,
+  raceStartHourFloat: 14.0,
+  hourlyMarine: synthesizeCoastalTidalSamples(-3.701417, -38.528033, '2026-11-08'),
+  tideHeightM: 1.85,
+  tideState: 'RISING',
+  currentSource: 'tidal-fallback',
+};
+
 export interface ConditionPreset {
   id: string;
   label: string;

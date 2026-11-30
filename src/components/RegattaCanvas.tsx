@@ -15,6 +15,7 @@ import {
   ShippingZoneGeo,
   ToggleSettings,
   TopBoatBadge,
+  WeatherConfig,
   WindState,
 } from '../types/regatta';
 import {
@@ -30,8 +31,12 @@ import {
   isPointInDirtyAirCone,
 } from '../sim/physics';
 import { getOptimalDownwindTwa, getOptimalUpwindTwa } from '../sim/polar';
-import { computeAreaCurrentScaling } from '../sim/wind';
+import { CurrentSpatialGrid, isPointWaterInGrid } from '../sim/currentGrid';
+import { getCurrentAt } from '../sim/wind';
 import {
+  FORTALEZA_GREAT_REEF_AREA,
+  FORTALEZA_IRACEMA_AREA,
+  isNearFortaleza,
   isNearSanPedro,
   isPointInGeoPolygon,
   SAN_PEDRO_RACING_AREA_1,
@@ -52,7 +57,9 @@ interface RegattaCanvasProps {
   ghosts: BoatState[];
   ghostTrails: Point2D[][];
   wind: WindState;
+  weather: WeatherConfig;
   current: CurrentState;
+  currentGrid?: CurrentSpatialGrid | null;
   outerCurrentSpeedKts?: number;
   toggles: ToggleSettings;
   topGhostBadges: TopBoatBadge[];
@@ -87,7 +94,9 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
       ghosts,
       ghostTrails,
       wind,
+      weather,
       current,
+      currentGrid,
       outerCurrentSpeedKts,
       toggles,
       topGhostBadges,
@@ -162,7 +171,9 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
       ghosts,
       ghostTrails,
       wind,
+      weather,
       current,
+      currentGrid,
       outerCurrentSpeedKts,
       toggles,
       topGhostBadges,
@@ -181,7 +192,9 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
       ghosts,
       ghostTrails,
       wind,
+      weather,
       current,
+      currentGrid,
       outerCurrentSpeedKts,
       toggles,
       topGhostBadges,
@@ -473,7 +486,7 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
       drawWindVectors(ctx, minWX, maxWX, minWY, maxWY, toScreenX, toScreenY, s.wind, s.raceTime);
     }
 
-    // 3b. Ocean Current Flow Arrows (pointing TOWARD current.dirDeg, independent toggle)
+    // 3b. Ocean Current Flow Arrows (pointing TOWARD local current.dirDeg, water-only masked)
     if (s.toggles.currentArrows) {
       drawCurrentArrows(
         ctx,
@@ -484,11 +497,15 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
         toScreenX,
         toScreenY,
         s.current,
+        s.weather,
+        s.currentGrid ?? null,
         s.outerCurrentSpeedKts ?? s.current.speedKts,
         s.originLat,
         s.originLon,
         s.course.sanPedroAreaNumber ?? null,
-        s.raceTime
+        s.raceTime,
+        s.mapActive,
+        (sx, sy) => mapSyncRef.current?.checkWaterAtScreenPoint(sx, sy) ?? null
       );
     }
 
@@ -742,6 +759,57 @@ function drawRacingAreaBox(
   toScreenY: (y: number) => number,
   zoom: number
 ) {
+  if (isNearFortaleza(originLat, originLon)) {
+    const circles = [
+      { ...FORTALEZA_GREAT_REEF_AREA, isActive: false },
+      { ...FORTALEZA_IRACEMA_AREA, isActive: true },
+    ];
+    for (const circle of circles) {
+      const cPos = latLonToMeters(circle.lat, circle.lon, originLat, originLon);
+      if (
+        cPos.x + circle.radiusM < minWX ||
+        cPos.x - circle.radiusM > maxWX ||
+        cPos.y + circle.radiusM < minWY ||
+        cPos.y - circle.radiusM > maxWY
+      ) {
+        continue;
+      }
+      const sx = toScreenX(cPos.x);
+      const sy = toScreenY(cPos.y);
+      const rPx = circle.radiusM * zoom;
+      if (rPx < 8) continue;
+
+      ctx.save();
+      ctx.setLineDash(circle.isActive ? [9, 6] : [5, 6]);
+      ctx.lineWidth = circle.isActive ? 1.8 : 1.05;
+      ctx.strokeStyle = circle.isActive
+        ? 'rgba(248, 113, 113, 0.8)'
+        : 'rgba(248, 113, 113, 0.28)';
+      ctx.beginPath();
+      ctx.arc(sx, sy, rPx, 0, Math.PI * 2);
+      if (circle.isActive) {
+        ctx.fillStyle = 'rgba(248, 113, 113, 0.045)';
+        ctx.fill();
+      }
+      ctx.stroke();
+
+      if (zoom >= 0.03) {
+        if (circle.isActive) {
+          drawZoneBadge(ctx, sx, sy - rPx + 14, circle.label, 'red');
+        } else if (zoom >= 0.04) {
+          ctx.setLineDash([]);
+          ctx.font = '600 9.5px "JetBrains Mono", monospace';
+          ctx.fillStyle = 'rgba(254, 202, 202, 0.45)';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(circle.label, sx, sy);
+        }
+      }
+      ctx.restore();
+    }
+    return;
+  }
+
   if (!isNearSanPedro(originLat, originLon)) return;
 
   const drawPolygonArea = (
@@ -1125,11 +1193,15 @@ function drawCurrentArrows(
   toScreenX: (x: number) => number,
   toScreenY: (y: number) => number,
   current: CurrentState,
+  weather: WeatherConfig,
+  currentGrid: CurrentSpatialGrid | null,
   outerCurrentSpeedKts: number,
   originLat: number,
   originLon: number,
   activeAreaNum: SanPedroActiveArea | null,
-  t: number
+  t: number,
+  mapActive: boolean,
+  checkScreenWater: (sx: number, sy: number) => boolean | null
 ) {
   if (outerCurrentSpeedKts < 0.01 && current.speedKts < 0.01) return;
 
@@ -1143,13 +1215,6 @@ function drawCurrentArrows(
   const startY = Math.floor(minWY / spacing) * spacing + halfStep;
   const endY = Math.ceil(maxWY / spacing) * spacing;
 
-  // CRITICAL CONVENTION: current.dirDeg is the direction water flows TOWARD (set)
-  const setRad = degToRad(current.dirDeg);
-  const ux = Math.sin(setRad);
-  const uy = Math.cos(setRad);
-  const svx = ux;
-  const svy = -uy;
-  const angle = Math.atan2(svy, svx);
   const chevronSpread = Math.PI / 5.2;
   const headLen = 6.5;
   const nearSanPedro = isNearSanPedro(originLat, originLon);
@@ -1162,47 +1227,84 @@ function drawCurrentArrows(
 
   for (let wx = startX; wx <= endX; wx += spacing) {
     for (let wy = startY; wy <= endY; wy += spacing) {
-      let localSpeed = current.speedKts;
-      let isSheltered = false;
-      if (nearSanPedro && outerCurrentSpeedKts > 0.005) {
+      let cellAreaNum: SanPedroActiveArea | null = activeAreaNum;
+      if (nearSanPedro) {
         const ptGeo = metersToLatLon(wx, wy, originLat, originLon);
         const insideArea1 =
           ptGeo.lat >= 33.7045 ||
           isPointInGeoPolygon(ptGeo.lat, ptGeo.lon, SAN_PEDRO_RACING_AREA_1.polygon);
-        const areaForPt: SanPedroActiveArea = insideArea1
+        cellAreaNum = insideArea1
           ? 1
           : activeAreaNum === 1 && ptGeo.lat >= 33.704
           ? 1
           : 2;
-        const scaled = computeAreaCurrentScaling(outerCurrentSpeedKts, {
-          sanPedroAreaNumber: areaForPt,
-          originLat,
-          originLon,
-          x: wx,
-          y: wy,
-        });
-        localSpeed = scaled.speedKts;
-        isSheltered = areaForPt === 1;
       }
 
-      if (localSpeed < 0.01) continue;
+      const cellCur = getCurrentAt(t, weather, {
+        sanPedroAreaNumber: cellAreaNum,
+        originLat,
+        originLon,
+        x: wx,
+        y: wy,
+        currentGrid,
+      });
 
-      const driftRate = Math.max(3, localSpeed * 16);
+      if (cellCur.speedKts < 0.01) continue;
+
+      const cellSetRad = degToRad(cellCur.dirDeg);
+      const cellUx = Math.sin(cellSetRad);
+      const cellUy = Math.cos(cellSetRad);
+      const driftRate = Math.max(3, cellCur.speedKts * 16);
       const drift = ((t * driftRate) % spacing + spacing) % spacing;
-      const px = wx + ux * drift * 0.35;
-      const py = wy + uy * drift * 0.35;
+      const px = wx + cellUx * drift * 0.35;
+      const py = wy + cellUy * drift * 0.35;
+
+      // Overpass spatial land/structure check (always enforced as fallback & nearshore guard)
+      if (!isPointWaterInGrid(currentGrid, px, py, 30)) continue;
+
+      const finalCur = currentGrid
+        ? getCurrentAt(t, weather, {
+            sanPedroAreaNumber: cellAreaNum,
+            originLat,
+            originLon,
+            x: px,
+            y: py,
+            currentGrid,
+          })
+        : cellCur;
+      if (finalCur.speedKts < 0.01) continue;
+
       const sx = toScreenX(px);
       const sy = toScreenY(py);
-      const arrowLen = clamp(12 + localSpeed * 24, 10, 36);
+      const arrowLen = clamp(12 + finalCur.speedKts * 24, 10, 36);
 
-      ctx.strokeStyle = isSheltered
-        ? 'rgba(45, 212, 191, 0.34)'
-        : 'rgba(45, 212, 191, 0.54)';
+      // CRITICAL CONVENTION: finalCur.dirDeg is the direction water flows TOWARD (set)
+      const setRad = degToRad(finalCur.dirDeg);
+      const svx = Math.sin(setRad);
+      const svy = -Math.cos(setRad);
+      const angle = Math.atan2(svy, svx);
 
       const x0 = sx - svx * (arrowLen * 0.5);
       const y0 = sy - svy * (arrowLen * 0.5);
       const x1 = sx + svx * (arrowLen * 0.5);
       const y1 = sy + svy * (arrowLen * 0.5);
+
+      // MapLibre vector-tile water-only guard: never render arrows over land, beaches, or piers
+      if (mapActive) {
+        const midOk = checkScreenWater(sx, sy);
+        if (midOk === false) continue;
+        const tipOk = checkScreenWater(x1, y1);
+        if (tipOk === false) continue;
+        const tailOk = checkScreenWater(x0, y0);
+        if (tailOk === false) continue;
+      }
+
+      const isSheltered =
+        (finalCur.scaleFactor ?? 1) < 0.65 || (nearSanPedro && cellAreaNum === 1);
+
+      ctx.strokeStyle = isSheltered
+        ? 'rgba(45, 212, 191, 0.34)'
+        : 'rgba(45, 212, 191, 0.56)';
 
       ctx.beginPath();
       ctx.moveTo(x0, y0);
