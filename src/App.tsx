@@ -134,6 +134,11 @@ export default function App() {
       })
     : null;
 
+  const activeInSf2a =
+    activeSanPedroArea === 2 &&
+    (sanPedroAreaMode === 'area2' ||
+      isPointInSanPedroSf2a(venue.originLat, venue.originLon));
+
   const baseCourse = useMemo(
     () =>
       buildCourse({
@@ -147,6 +152,7 @@ export default function App() {
         originLat: venue.originLat,
         originLon: venue.originLon,
         sanPedroAreaNumber: activeSanPedroArea,
+        constrainToSf2a: activeInSf2a,
       }),
     [
       courseFormat,
@@ -159,6 +165,7 @@ export default function App() {
       venue.originLat,
       venue.originLon,
       activeSanPedroArea,
+      activeInSf2a,
     ]
   );
 
@@ -764,6 +771,7 @@ export default function App() {
         originLat: DEFAULT_VENUE.originLat,
         originLon: DEFAULT_VENUE.originLon,
         sanPedroAreaNumber: 2,
+        constrainToSf2a: true,
       });
       const wind0 = getWindAt(SIM_START_TIME, summary.weather);
       const fresh = createInitialPlayerState(wind0, nextCourse);
@@ -834,7 +842,8 @@ export default function App() {
 
       const insideSf2a =
         designatedArea === 2 &&
-        isPointInSanPedroSf2a(targetVenue.originLat, targetVenue.originLon);
+        (params.sanPedroAreaMode === 'area2' ||
+          isPointInSanPedroSf2a(targetVenue.originLat, targetVenue.originLon));
       const sf2aFmt = resolveFormatForSanPedroSf2a(
         params.format,
         params.targetDurationMinutes,
@@ -856,6 +865,7 @@ export default function App() {
         originLat: targetVenue.originLat,
         originLon: targetVenue.originLon,
         sanPedroAreaNumber: designatedArea,
+        constrainToSf2a: insideSf2a,
       });
       const wind0 = getWindAt(SIM_START_TIME, params.weather);
       const fresh = createInitialPlayerState(wind0, nextCourse);
@@ -867,6 +877,15 @@ export default function App() {
       setStartBiasDeg(params.startBiasDeg);
       setVenue(targetVenue);
       setWeather(params.weather);
+      setShoreMeta((prev) => ({
+        ...prev,
+        inSanPedroRacingArea: designatedArea !== null,
+        sanPedroAreaNumber: designatedArea,
+        inSf2ACircle: insideSf2a,
+        insideRacingAreaBox: true,
+        shoreNudgedMeters: 0,
+        shoreChecking: true,
+      }));
 
       historyRef.current.clear();
       historyRef.current.set(0, fresh);
@@ -985,6 +1004,7 @@ export default function App() {
         originLat: center.lat,
         originLon: center.lon,
         sanPedroAreaNumber: targetArea,
+        constrainToSf2a: insideSf2a,
       });
       const wind0 = getWindAt(SIM_START_TIME, weather);
       const fresh = createInitialPlayerState(wind0, nextCourse);
@@ -993,6 +1013,15 @@ export default function App() {
         ...prev,
         originLat: center.lat,
         originLon: center.lon,
+      }));
+      setShoreMeta((prev) => ({
+        ...prev,
+        inSanPedroRacingArea: true,
+        sanPedroAreaNumber: targetArea,
+        inSf2ACircle: insideSf2a,
+        insideRacingAreaBox: true,
+        shoreNudgedMeters: 0,
+        shoreChecking: true,
       }));
       historyRef.current.clear();
       historyRef.current.set(0, fresh);
@@ -1044,29 +1073,35 @@ export default function App() {
       let designatedArea: SanPedroActiveArea | null =
         shoreMeta.sanPedroAreaNumber;
 
-      if (nearSanPedro && sanPedroAreaMode === 'auto') {
-        const autoArea = resolveSanPedroActiveArea({
-          mode: 'auto',
+      if (nearSanPedro) {
+        const resolvedArea = resolveSanPedroActiveArea({
+          mode: sanPedroAreaMode,
           format: courseFormat,
           targetDurationMinutes: nextDuration,
           windSpeedKts: weather.windSpeedKts,
           currentSpeedKts: weather.currentSpeedKts,
         });
-        designatedArea = autoArea;
-        if (autoArea !== shoreMeta.sanPedroAreaNumber) {
-          const c = getSanPedroAreaCenter(autoArea);
+        designatedArea = resolvedArea;
+        if (
+          resolvedArea === 2 ||
+          resolvedArea !== shoreMeta.sanPedroAreaNumber
+        ) {
+          const c = getSanPedroAreaCenter(resolvedArea);
           nextLat = c.lat;
           nextLon = c.lon;
-          setVenue((prev) => ({
-            ...prev,
-            originLat: nextLat,
-            originLon: nextLon,
-          }));
+          if (nextLat !== venue.originLat || nextLon !== venue.originLon) {
+            setVenue((prev) => ({
+              ...prev,
+              originLat: nextLat,
+              originLon: nextLon,
+            }));
+          }
         }
       }
 
       const insideSf2a =
-        designatedArea === 2 && isPointInSanPedroSf2a(nextLat, nextLon);
+        designatedArea === 2 &&
+        (sanPedroAreaMode === 'area2' || isPointInSanPedroSf2a(nextLat, nextLon));
       const sf2aFmt = resolveFormatForSanPedroSf2a(
         courseFormat,
         nextDuration,
@@ -1092,12 +1127,22 @@ export default function App() {
         originLat: nextLat,
         originLon: nextLon,
         sanPedroAreaNumber: designatedArea,
+        constrainToSf2a: insideSf2a,
       });
       const wind0 = getWindAt(SIM_START_TIME, weather);
       const fresh = createInitialPlayerState(wind0, nextCourse);
 
       setAutoScaleToWind(true);
       setTargetDurationMinutes(nextDuration);
+      setShoreMeta((prev) => ({
+        ...prev,
+        inSanPedroRacingArea: designatedArea !== null,
+        sanPedroAreaNumber: designatedArea,
+        inSf2ACircle: insideSf2a,
+        insideRacingAreaBox: true,
+        shoreNudgedMeters: 0,
+        shoreChecking: true,
+      }));
       historyRef.current.clear();
       historyRef.current.set(0, fresh);
       raceTimeRef.current = SIM_START_TIME;

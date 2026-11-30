@@ -156,6 +156,16 @@ export const RegattaMapLayer = forwardRef<RegattaMapHandle, RegattaMapLayerProps
       onMapReadyChange?.(mapReady && !offlineFailed);
     }, [mapReady, offlineFailed, onMapReadyChange]);
 
+    // Re-center MapLibre immediately when venue originLat/originLon changes
+    useEffect(() => {
+      const last = lastCameraRef.current;
+      if (last.originLat !== originLat || last.originLon !== originLon) {
+        last.originLat = originLat;
+        last.originLon = originLon;
+        safeJumpTo(last.camX, last.camY, last.camZoom, originLat, originLon);
+      }
+    }, [originLat, originLon, safeJumpTo]);
+
     // Never unmount MapLibre when toggling; resize and sync when toggled visible
     useEffect(() => {
       const map = mapRef.current;

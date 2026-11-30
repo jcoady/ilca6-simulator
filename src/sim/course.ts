@@ -34,6 +34,7 @@ export interface BuildCourseOptions {
   originLat?: number;
   originLon?: number;
   sanPedroAreaNumber?: SanPedroActiveArea | null;
+  constrainToSf2a?: boolean;
 }
 
 const FORMAT_DISTANCE_PROFILE: Record<
@@ -152,6 +153,56 @@ export function calculateBeatLengthForTargetDuration(
   return clamp(Math.round(rawBeat / 10) * 10, 350, 2600);
 }
 
+const SF2A_CENTER_LAT = 33.6915;
+const SF2A_CENTER_LON = -118.2795;
+const SF2A_MAX_COURSE_RADIUS_M = 875;
+
+function isNearSf2aCenter(lat?: number, lon?: number): boolean {
+  if (typeof lat !== 'number' || typeof lon !== 'number') return false;
+  const dy = (lat - SF2A_CENTER_LAT) * 111111;
+  const dx = (lon - SF2A_CENTER_LON) * 111111 * Math.cos((SF2A_CENTER_LAT * Math.PI) / 180);
+  return Math.hypot(dx, dy) <= 900;
+}
+
+function calculateBeatLengthWithExtraLap(
+  format: CourseFormat,
+  targetDurationMinutes: TargetRaceDuration,
+  windSpeedKts: number,
+  extraLap: boolean
+): number {
+  if (!extraLap) {
+    return calculateBeatLengthForTargetDuration(format, targetDurationMinutes, windSpeedKts);
+  }
+  const tws = clamp(windSpeedKts, 4, 30);
+  const optUp = getOptimalUpwindTwa(tws);
+  const upSpeedMps = getIlca6PolarSpeed(optUp, tws) * KTS_TO_MPS;
+  const effUpVmgMps = Math.max(0.7, upSpeedMps * Math.cos(degToRad(optUp)) * 0.94);
+
+  const optDown = getOptimalDownwindTwa(tws);
+  const downSpeedMps = getIlca6PolarSpeed(optDown, tws) * KTS_TO_MPS;
+  const effDownVmgMps = Math.max(
+    0.8,
+    downSpeedMps * Math.abs(Math.cos(degToRad(optDown))) * 0.94
+  );
+
+  const effReachMps = Math.max(1.1, getIlca6PolarSpeed(95, tws) * KTS_TO_MPS * 0.95);
+  const base = FORMAT_DISTANCE_PROFILE[format];
+  const extraUp = 0.98;
+  const extraDown = format === 'T2' ? 0.5 : 0.95;
+  const extraReach =
+    format === 'O2' ? 0.68 : format === 'T2' ? 0.68 : format === 'I3' ? 0.6 : 0;
+
+  const targetSec = targetDurationMinutes * 60;
+  const fixedSec = base.fixedDistM / effReachMps + base.fixedTimeSec + 18;
+  const secPerMeter =
+    (base.upFactor + extraUp) / effUpVmgMps +
+    (base.downFactor + extraDown) / effDownVmgMps +
+    (base.reachFactor + extraReach) / effReachMps;
+
+  const rawBeat = (targetSec - fixedSec) / Math.max(0.1, secPerMeter);
+  return clamp(Math.round(rawBeat / 10) * 10, 350, 2600);
+}
+
 /**
  * When sailing Full (45-50m) inside San Pedro SF-2A (diameter 1,800m),
  * 2-lap beats exceed ~1,350-1,600m and won't fit cleanly inside SF-2A.
@@ -209,15 +260,11 @@ export function buildCourse(options: BuildCourseOptions = {}): CourseConfig {
   const targetDurationMinutes: TargetRaceDuration =
     options.targetDurationMinutes ?? (format === 'LA28_SPRINT' ? 15 : 48);
 
-  const computedBeat = calculateBeatLengthForTargetDuration(
-    format,
-    targetDurationMinutes,
-    windSpeedKts
-  );
-  const beatLength = Math.max(
-    350,
-    Math.round(options.beatLengthOverride ?? computedBeat)
-  );
+  const inSf2a =
+    options.constrainToSf2a ??
+    (options.sanPedroAreaNumber === 2 &&
+      isNearSf2aCenter(options.originLat, options.originLon));
+
   const lineLength = format === 'LA28_SPRINT' ? 85 : 190;
 
   // Start line tilted by startBiasDeg (- = Pin favored, + = Boat favored)
@@ -232,106 +279,206 @@ export function buildCourse(options: BuildCourseOptions = {}): CourseConfig {
     y: halfLine * Math.sin(bRad),
   };
 
-  const mark1Local: Point2D = { x: 0, y: beatLength };
+  const buildRawMarks = (curBeat: number, reachScale: number) => {
+    const m1: Point2D = { x: 0, y: curBeat };
+    let off: Point2D | null = null;
+    let m2: Point2D | null = null;
+    let wing: Point2D | null = null;
+    let gateL: Point2D | null = null;
+    let gateR: Point2D | null = null;
+    let finA: Point2D;
+    let finB: Point2D;
+    let fDir: FinishDirection;
 
-  let offsetLocal: Point2D | null = null;
-  let mark2Local: Point2D | null = null;
-  let wingLocal: Point2D | null = null;
-  let gateLeftLocal: Point2D | null = null;
-  let gateRightLocal: Point2D | null = null;
-  let finishALocal: Point2D;
-  let finishBLocal: Point2D;
-  let finishDir: FinishDirection;
-  let simEndTime = 780;
+    if (format === 'LA28_SPRINT') {
+      off = { x: -48, y: curBeat - 8 };
+      gateL = { x: -28, y: 42 };
+      gateR = { x: 28, y: 42 };
+      finA = { x: 86, y: 18 };
+      finB = { x: 86, y: -26 };
+      fDir = 'REACH_EAST';
+    } else if (format === 'LA2' || format === 'LA3') {
+      off = { x: -58, y: curBeat - 8 };
+      gateL = { x: -34, y: 62 };
+      gateR = { x: 34, y: 62 };
+      finA = { x: -46, y: 14 };
+      finB = { x: 46, y: 14 };
+      fDir = 'DOWNWIND';
+    } else if (format === 'I2' || format === 'I3' || format === 'O2') {
+      const isOuter = format === 'O2';
+      const m2X = -Math.round(curBeat * (isOuter ? 0.66 : 0.56) * reachScale);
+      const m2Y = Math.round(curBeat * (isOuter ? 0.78 : 0.74));
+      m2 = { x: m2X, y: m2Y };
+      gateL = { x: m2X - 32, y: 55 };
+      gateR = { x: m2X + 32, y: 55 };
+      const finX = m2X + Math.round((isOuter ? 128 : 116) * Math.max(0.82, reachScale));
+      finA = { x: finX, y: 24 };
+      finB = { x: finX, y: -24 };
+      fDir = 'REACH_EAST';
+    } else if (format === 'T2') {
+      wing = {
+        x: -Math.round(curBeat * 0.48 * reachScale),
+        y: Math.round(curBeat * 0.5),
+      };
+      gateL = { x: -34, y: 62 };
+      gateR = { x: 34, y: 62 };
+      finA = { x: -46, y: 14 };
+      finB = { x: 46, y: 14 };
+      fDir = 'DOWNWIND';
+    } else if (format === 'W3') {
+      off = { x: -58, y: curBeat - 8 };
+      gateL = { x: -34, y: 48 };
+      gateR = { x: 34, y: 48 };
+      finA = m1;
+      finB = { x: 64, y: curBeat };
+      fDir = 'UPWIND';
+    } else {
+      // Default W2 Windward Finish
+      off = { x: -58, y: curBeat - 8 };
+      gateL = { x: -34, y: 48 };
+      gateR = { x: 34, y: 48 };
+      finA = m1;
+      finB = { x: 64, y: curBeat };
+      fDir = 'UPWIND';
+    }
 
-  if (format === 'LA28_SPRINT') {
-    offsetLocal = { x: -48, y: beatLength - 8 };
-    gateLeftLocal = { x: -28, y: 42 };
-    gateRightLocal = { x: 28, y: 42 };
-    finishALocal = { x: 86, y: 18 };
-    finishBLocal = { x: 86, y: -26 };
-    finishDir = 'REACH_EAST';
-    simEndTime = 900;
-  } else if (format === 'LA2' || format === 'LA3') {
-    offsetLocal = { x: -58, y: beatLength - 8 };
-    gateLeftLocal = { x: -34, y: 62 };
-    gateRightLocal = { x: 34, y: 62 };
-    finishALocal = { x: -46, y: 14 };
-    finishBLocal = { x: 46, y: 14 };
-    finishDir = 'DOWNWIND';
-    simEndTime = format === 'LA3' ? 1320 : 960;
-  } else if (format === 'I2' || format === 'I3' || format === 'O2') {
-    const isOuter = format === 'O2';
-    const isI3 = format === 'I3';
-    const m2X = -Math.round(beatLength * (isOuter ? 0.66 : 0.56));
-    const m2Y = Math.round(beatLength * (isOuter ? 0.78 : 0.74));
-    mark2Local = { x: m2X, y: m2Y };
-    gateLeftLocal = { x: m2X - 32, y: 55 };
-    gateRightLocal = { x: m2X + 32, y: 55 };
-    const finX = m2X + (isOuter ? 128 : 116);
-    finishALocal = { x: finX, y: 24 };
-    finishBLocal = { x: finX, y: -24 };
-    finishDir = 'REACH_EAST';
-    simEndTime = isOuter ? 1080 : isI3 ? 1320 : 780;
-  } else if (format === 'T2') {
-    wingLocal = {
-      x: -Math.round(beatLength * 0.48),
-      y: Math.round(beatLength * 0.5),
+    const rawMarks: Point2D[] = [pinLocal, rcLocal, m1, finA, finB];
+    if (off) rawMarks.push(off);
+    if (m2) rawMarks.push(m2);
+    if (wing) rawMarks.push(wing);
+    if (gateL) rawMarks.push(gateL);
+    if (gateR) rawMarks.push(gateR);
+
+    let bMinX = Infinity;
+    let bMaxX = -Infinity;
+    let bMinY = Infinity;
+    let bMaxY = -Infinity;
+    for (const p of rawMarks) {
+      if (p.x < bMinX) bMinX = p.x;
+      if (p.x > bMaxX) bMaxX = p.x;
+      if (p.y < bMinY) bMinY = p.y;
+      if (p.y > bMaxY) bMaxY = p.y;
+    }
+
+    const cx = (bMinX + bMaxX) * 0.5;
+    const cy = (bMinY + bMaxY) * 0.5;
+
+    // Max radius across all translated marks + 100m pre-start staging corners
+    const dxLine = rcLocal.x - pinLocal.x;
+    const dyLine = rcLocal.y - pinLocal.y;
+    const lenLine = Math.hypot(dxLine, dyLine) || 1;
+    const lx = dxLine / lenLine;
+    const ly = dyLine / lenLine;
+    const nx = dyLine / lenLine;
+    const ny = -dxLine / lenLine;
+    const flare = 100 * Math.tan(degToRad(10));
+    const prePin: Point2D = {
+      x: pinLocal.x + nx * 100 - lx * flare,
+      y: pinLocal.y + ny * 100 - ly * flare,
     };
-    gateLeftLocal = { x: -34, y: 62 };
-    gateRightLocal = { x: 34, y: 62 };
-    finishALocal = { x: -46, y: 14 };
-    finishBLocal = { x: 46, y: 14 };
-    finishDir = 'DOWNWIND';
-    simEndTime = 960;
-  } else if (format === 'W3') {
-    offsetLocal = { x: -58, y: beatLength - 8 };
-    gateLeftLocal = { x: -34, y: 48 };
-    gateRightLocal = { x: 34, y: 48 };
-    finishALocal = mark1Local;
-    finishBLocal = { x: 64, y: beatLength };
-    finishDir = 'UPWIND';
-    simEndTime = 1320;
-  } else {
-    // Default W2 Windward Finish
-    offsetLocal = { x: -58, y: beatLength - 8 };
-    gateLeftLocal = { x: -34, y: 48 };
-    gateRightLocal = { x: 34, y: 48 };
-    finishALocal = mark1Local;
-    finishBLocal = { x: 64, y: beatLength };
-    finishDir = 'UPWIND';
-    simEndTime = 780;
+    const preRc: Point2D = {
+      x: rcLocal.x + nx * 100 + lx * flare,
+      y: rcLocal.y + ny * 100 + ly * flare,
+    };
+
+    let maxRadius = 0;
+    for (const p of [...rawMarks, prePin, preRc]) {
+      const r = Math.hypot(p.x - cx, p.y - cy);
+      if (r > maxRadius) maxRadius = r;
+    }
+
+    return {
+      m1,
+      off,
+      m2,
+      wing,
+      gateL,
+      gateR,
+      finA,
+      finB,
+      fDir,
+      cx,
+      cy,
+      maxRadius,
+    };
+  };
+
+  let extraLap = false;
+  let reachScale = 1.0;
+  let beatLength = Math.max(
+    350,
+    Math.round(
+      options.beatLengthOverride ??
+        calculateBeatLengthForTargetDuration(
+          format,
+          targetDurationMinutes,
+          windSpeedKts
+        )
+    )
+  );
+
+  let raw = buildRawMarks(beatLength, reachScale);
+
+  // Inside SF-2A (900m radius), keep course center locked on SF-2A while scaling
+  // laps / reach width / beatLength so every format fits cleanly inside 875m.
+  if (inSf2a) {
+    if (
+      options.beatLengthOverride == null &&
+      targetDurationMinutes === 48 &&
+      raw.maxRadius > SF2A_MAX_COURSE_RADIUS_M &&
+      (format === 'O2' ||
+        format === 'T2' ||
+        format === 'W3' ||
+        format === 'LA3' ||
+        format === 'I3')
+    ) {
+      extraLap = true;
+      beatLength = calculateBeatLengthWithExtraLap(
+        format,
+        targetDurationMinutes,
+        windSpeedKts,
+        true
+      );
+      raw = buildRawMarks(beatLength, reachScale);
+    }
+
+    if (
+      raw.maxRadius > SF2A_MAX_COURSE_RADIUS_M &&
+      (format === 'I2' || format === 'I3' || format === 'O2' || format === 'T2')
+    ) {
+      for (const candidateScale of [0.85, 0.72]) {
+        reachScale = candidateScale;
+        raw = buildRawMarks(beatLength, reachScale);
+        if (raw.maxRadius <= SF2A_MAX_COURSE_RADIUS_M) break;
+      }
+    }
+
+    if (options.beatLengthOverride == null && raw.maxRadius > SF2A_MAX_COURSE_RADIUS_M) {
+      for (let iter = 0; iter < 6 && raw.maxRadius > SF2A_MAX_COURSE_RADIUS_M; iter++) {
+        const scaled = Math.max(
+          350,
+          Math.floor((beatLength * (SF2A_MAX_COURSE_RADIUS_M - 8)) / raw.maxRadius / 5) * 5
+        );
+        if (scaled >= beatLength) break;
+        beatLength = scaled;
+        raw = buildRawMarks(beatLength, reachScale);
+      }
+    }
   }
 
-  // Compute bounding-box center (cx, cy) of all raw course marks and translate every mark
-  // and startCenter by (-cx, -cy) so the geometric middle of the course sits at (0, 0)
-  // (e.g. exact SF-2A center 33.6915° N, -118.2795° W).
-  const rawCourseMarks: Point2D[] = [
-    pinLocal,
-    rcLocal,
-    mark1Local,
-    finishALocal,
-    finishBLocal,
-  ];
-  if (offsetLocal) rawCourseMarks.push(offsetLocal);
-  if (mark2Local) rawCourseMarks.push(mark2Local);
-  if (wingLocal) rawCourseMarks.push(wingLocal);
-  if (gateLeftLocal) rawCourseMarks.push(gateLeftLocal);
-  if (gateRightLocal) rawCourseMarks.push(gateRightLocal);
-
-  let bMinX = Infinity;
-  let bMaxX = -Infinity;
-  let bMinY = Infinity;
-  let bMaxY = -Infinity;
-  for (const p of rawCourseMarks) {
-    if (p.x < bMinX) bMinX = p.x;
-    if (p.x > bMaxX) bMaxX = p.x;
-    if (p.y < bMinY) bMinY = p.y;
-    if (p.y > bMaxY) bMaxY = p.y;
-  }
-
-  const cx = (bMinX + bMaxX) * 0.5;
-  const cy = (bMinY + bMaxY) * 0.5;
+  const {
+    m1: mark1Local,
+    off: offsetLocal,
+    m2: mark2Local,
+    wing: wingLocal,
+    gateL: gateLeftLocal,
+    gateR: gateRightLocal,
+    finA: finishALocal,
+    finB: finishBLocal,
+    fDir: finishDir,
+    cx,
+    cy,
+  } = raw;
 
   const toW = (p: Point2D): Point2D =>
     courseToWorld(p.x - cx, p.y - cy, axisDeg);
@@ -358,7 +505,7 @@ export function buildCourse(options: BuildCourseOptions = {}): CourseConfig {
       { kind: 'FINISH_LINE', label: 'Short Reach Finish', finishA, finishB, finishDir }
     );
   } else if (format === 'LA2' || format === 'LA3') {
-    const beats = format === 'LA3' ? 3 : 2;
+    const beats = (format === 'LA3' ? 3 : 2) + (extraLap ? 1 : 0);
     for (let b = 1; b <= beats; b++) {
       steps.push(
         { kind: 'UPWIND_MARK', label: `Beat ${b} · Mark 1`, target: mark1 },
@@ -383,7 +530,8 @@ export function buildCourse(options: BuildCourseOptions = {}): CourseConfig {
     }
   } else if (format === 'I2' || format === 'I3' || format === 'O2') {
     if (format === 'I3') {
-      for (let lap = 1; lap <= 3; lap++) {
+      const laps = 3 + (extraLap ? 1 : 0);
+      for (let lap = 1; lap <= laps; lap++) {
         steps.push(
           { kind: 'UPWIND_MARK', label: `Beat ${lap} · Mark 1`, target: mark1 },
           { kind: 'REACH_MARK', label: `Reach ${lap} · Mark 2`, target: mark2! },
@@ -404,16 +552,26 @@ export function buildCourse(options: BuildCourseOptions = {}): CourseConfig {
       });
     } else {
       steps.push(
-        { kind: 'UPWIND_MARK', label: 'Beat · Mark 1', target: mark1 },
-        { kind: 'REACH_MARK', label: 'Reach · Mark 2', target: mark2! },
-        { kind: 'GATE', label: 'Run · Gate', gateLeft: gateLeft!, gateRight: gateRight! }
+        { kind: 'UPWIND_MARK', label: 'Beat 1 · Mark 1', target: mark1 },
+        { kind: 'REACH_MARK', label: 'Reach 1 · Mark 2', target: mark2! },
+        { kind: 'GATE', label: 'Run 1 · Gate', gateLeft: gateLeft!, gateRight: gateRight! }
       );
       if (format === 'O2') {
+        if (extraLap) {
+          steps.push(
+            { kind: 'UPWIND_MARK', label: 'Outer Beat 2 · Mark 2', target: mark2! },
+            { kind: 'GATE', label: 'Outer Run 2 · Gate', gateLeft: gateLeft!, gateRight: gateRight! }
+          );
+        }
         steps.push(
-          { kind: 'UPWIND_MARK', label: 'Outer Beat · Mark 2', target: mark2! },
+          {
+            kind: 'UPWIND_MARK',
+            label: extraLap ? 'Outer Beat 3 · Mark 2' : 'Outer Beat · Mark 2',
+            target: mark2!,
+          },
           {
             kind: 'GATE',
-            label: 'Outer Run · Gate',
+            label: extraLap ? 'Outer Run 3 · Gate' : 'Outer Run · Gate',
             gateLeft: gateLeft!,
             gateRight: gateRight!,
           }
@@ -428,29 +586,34 @@ export function buildCourse(options: BuildCourseOptions = {}): CourseConfig {
       });
     }
   } else if (format === 'T2') {
+    const laps = 2 + (extraLap ? 1 : 0);
+    for (let lap = 1; lap < laps; lap++) {
+      steps.push(
+        { kind: 'UPWIND_MARK', label: `Beat ${lap} · Mark 1`, target: mark1 },
+        { kind: 'REACH_MARK', label: `Reach ${lap} · Wing Mark`, target: wingMark! },
+        { kind: 'GATE', label: `Reach ${lap} · Gate`, gateLeft: gateLeft!, gateRight: gateRight! }
+      );
+    }
     steps.push(
-      { kind: 'UPWIND_MARK', label: 'Beat 1 · Mark 1', target: mark1 },
-      { kind: 'REACH_MARK', label: 'Reach · Wing Mark', target: wingMark! },
-      { kind: 'GATE', label: 'Reach · Gate', gateLeft: gateLeft!, gateRight: gateRight! },
-      { kind: 'UPWIND_MARK', label: 'Beat 2 · Mark 1', target: mark1 },
+      { kind: 'UPWIND_MARK', label: `Beat ${laps} · Mark 1`, target: mark1 },
       { kind: 'FINISH_LINE', label: 'Run · Finish', finishA, finishB, finishDir }
     );
   } else if (format === 'W3') {
-    steps.push(
-      { kind: 'UPWIND_MARK', label: 'Beat 1 · Mark 1', target: mark1 },
-      { kind: 'OFFSET_MARK', label: 'Offset 1', target: offsetMark! },
-      { kind: 'GATE', label: 'Run 1 · Gate', gateLeft: gateLeft!, gateRight: gateRight! },
-      { kind: 'UPWIND_MARK', label: 'Beat 2 · Mark 1', target: mark1 },
-      { kind: 'OFFSET_MARK', label: 'Offset 2', target: offsetMark! },
-      { kind: 'GATE', label: 'Run 2 · Gate', gateLeft: gateLeft!, gateRight: gateRight! },
-      {
-        kind: 'FINISH_LINE',
-        label: 'Beat 3 · Finish',
-        finishA,
-        finishB,
-        finishDir,
-      }
-    );
+    const beats = 3 + (extraLap ? 1 : 0);
+    for (let b = 1; b < beats; b++) {
+      steps.push(
+        { kind: 'UPWIND_MARK', label: `Beat ${b} · Mark 1`, target: mark1 },
+        { kind: 'OFFSET_MARK', label: `Offset ${b}`, target: offsetMark! },
+        { kind: 'GATE', label: `Run ${b} · Gate`, gateLeft: gateLeft!, gateRight: gateRight! }
+      );
+    }
+    steps.push({
+      kind: 'FINISH_LINE',
+      label: `Beat ${beats} · Finish`,
+      finishA,
+      finishB,
+      finishDir,
+    });
   } else {
     steps.push(
       { kind: 'UPWIND_MARK', label: 'Leg 1 · Upwind', target: mark1 },
@@ -468,7 +631,7 @@ export function buildCourse(options: BuildCourseOptions = {}): CourseConfig {
 
   // Default horizon: targetTime + 12 minutes, capped at 3600s (60:00)
   // (generateGhostFleet trims this dynamically to the slowest ghost finish time)
-  simEndTime = Math.min(3600, targetDurationMinutes * 60 + 720);
+  const simEndTime = Math.min(3600, targetDurationMinutes * 60 + 720);
 
   return {
     format,

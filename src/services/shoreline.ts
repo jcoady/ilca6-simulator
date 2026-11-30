@@ -46,8 +46,8 @@ export const SAN_PEDRO_RACING_AREA_2 = {
   maxLat: 33.7,
   minLon: -118.2892,
   maxLon: -118.25,
-  centerLat: 33.6792,
-  centerLon: -118.2696,
+  centerLat: 33.6915,
+  centerLon: -118.2795,
   polygon: [
     { lat: 33.7, lon: -118.2892 },
     { lat: 33.7, lon: -118.25 },
@@ -1073,6 +1073,7 @@ export function solveCourseWithShoreClearance(params: {
     originLat,
     originLon,
     sanPedroAreaNumber: activeAreaNum,
+    constrainToSf2a: useSf2aConstraint,
   });
 
   if (
@@ -1142,6 +1143,7 @@ export function solveCourseWithShoreClearance(params: {
             originLat,
             originLon,
             sanPedroAreaNumber: activeAreaNum,
+            constrainToSf2a: useSf2aConstraint,
           });
     const basePoints = getCourseClearancePoints(candCourse);
 
