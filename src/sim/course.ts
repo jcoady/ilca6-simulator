@@ -849,54 +849,72 @@ export function getDistanceToStartLine(
  */
 export function getBoatCourseScore(
   boat: BoatState,
-  wind: WindState,
+  _wind: WindState,
   course: CourseConfig = COURSE
 ): number {
   const finishLeg = course.steps.length + 1;
   if (boat.leg >= finishLeg) {
-    return 100000 - (boat.finishedAt ?? 9999);
+    return 1_000_000 - (boat.finishedAt ?? 9999);
   }
 
   if (boat.leg === 0) {
     const dtl = getDistanceToStartLine(boat.x, boat.y, course);
     if (boat.isOcs) {
-      return -2000 - Math.abs(dtl);
+      return -10000 - Math.abs(dtl);
     }
-    return -dtl;
+    return clamp(-dtl, -9000, 9000);
   }
 
   const step = course.steps[boat.leg - 1];
   if (!step) return 0;
 
-  const twdRad = degToRad(wind.twd);
-  const wx = Math.sin(twdRad);
-  const wy = Math.cos(twdRad);
-  const baseScore = boat.leg * 2000;
+  const axisRad = degToRad(course.axisDeg);
+  const ax = Math.sin(axisRad);
+  const ay = Math.cos(axisRad);
+  const startCenterX = (course.pinEnd.x + course.rcBoat.x) * 0.5;
+  const startCenterY = (course.pinEnd.y + course.rcBoat.y) * 0.5;
+  const baseScore = boat.leg * 10000;
 
   if (step.kind === 'UPWIND_MARK' && step.target) {
-    const windProj = boat.x * wx + boat.y * wy;
+    const upProj = (boat.x - startCenterX) * ax + (boat.y - startCenterY) * ay;
     const distTgt = dist2D(boat.x, boat.y, step.target.x, step.target.y);
-    return baseScore + windProj * 0.7 + (course.beatLength + 120 - distTgt) * 0.3;
+    return (
+      baseScore +
+      clamp(1000 + upProj, 0, 7900) +
+      clamp(4000 - distTgt, 0, 4000) * 1e-4
+    );
   }
 
   if (step.kind === 'OFFSET_MARK' && step.target) {
     const distOff = dist2D(boat.x, boat.y, step.target.x, step.target.y);
-    return baseScore + (400 - distOff);
+    return baseScore + clamp(4000 - distOff, 0, 7900);
   }
 
   if (step.kind === 'REACH_MARK' && step.target) {
+    const rdx = step.target.x - course.mark1.x;
+    const rdy = step.target.y - course.mark1.y;
+    const rlen = Math.hypot(rdx, rdy) || 1;
+    const reachProj =
+      ((boat.x - course.mark1.x) * rdx + (boat.y - course.mark1.y) * rdy) / rlen;
     const distReach = dist2D(boat.x, boat.y, step.target.x, step.target.y);
-    return baseScore + (course.beatLength * 0.8 + 100 - distReach);
+    return (
+      baseScore +
+      clamp(500 + reachProj, 0, 7900) +
+      clamp(4000 - distReach, 0, 4000) * 1e-4
+    );
   }
 
   if (step.kind === 'GATE' && step.gateLeft && step.gateRight) {
     const gateTarget = boat.gateChoice === 'L' ? step.gateLeft : step.gateRight;
     const distGate = dist2D(boat.x, boat.y, gateTarget.x, gateTarget.y);
-    const windDownProj = -(boat.x * wx + boat.y * wy);
+    const downFromMark1 = -(
+      (boat.x - course.mark1.x) * ax +
+      (boat.y - course.mark1.y) * ay
+    );
     return (
       baseScore +
-      (course.beatLength + windDownProj) * 0.65 +
-      (course.beatLength + 100 - distGate) * 0.35
+      clamp(500 + downFromMark1, 0, 7900) +
+      clamp(4000 - distGate, 0, 4000) * 1e-4
     );
   }
 
@@ -905,14 +923,34 @@ export function getBoatCourseScore(
     const finCenterY = (step.finishA.y + step.finishB.y) * 0.5;
     const distFin = dist2D(boat.x, boat.y, finCenterX, finCenterY);
     if (step.finishDir === 'UPWIND') {
-      const windProj = boat.x * wx + boat.y * wy;
-      return baseScore + windProj * 0.7 + (course.beatLength + 120 - distFin) * 0.3;
+      const upProj = (boat.x - startCenterX) * ax + (boat.y - startCenterY) * ay;
+      return (
+        baseScore +
+        clamp(1000 + upProj, 0, 7900) +
+        clamp(4000 - distFin, 0, 4000) * 1e-4
+      );
     }
     if (step.finishDir === 'DOWNWIND') {
-      const windDownProj = -(boat.x * wx + boat.y * wy);
-      return baseScore + (course.beatLength + windDownProj) * 0.65 + (course.beatLength + 100 - distFin) * 0.35;
+      const downFromMark1 = -(
+        (boat.x - course.mark1.x) * ax +
+        (boat.y - course.mark1.y) * ay
+      );
+      return (
+        baseScore +
+        clamp(500 + downFromMark1, 0, 7900) +
+        clamp(4000 - distFin, 0, 4000) * 1e-4
+      );
     }
-    return baseScore + (500 - distFin);
+    // REACH_EAST finish
+    const reachRad = degToRad(course.axisDeg + 90);
+    const rx = Math.sin(reachRad);
+    const ry = Math.cos(reachRad);
+    const reachProj = (boat.x - startCenterX) * rx + (boat.y - startCenterY) * ry;
+    return (
+      baseScore +
+      clamp(2000 + reachProj, 0, 7900) +
+      clamp(4000 - distFin, 0, 4000) * 1e-4
+    );
   }
 
   return baseScore;

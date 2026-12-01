@@ -545,7 +545,7 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
               ? mapSyncRef.current?.projectWorldPoint(
                   b.x,
                   b.y,
-                  1.5,
+                  0,
                   geoRef.current.originLat,
                   geoRef.current.originLon,
                   rect.width,
@@ -555,7 +555,7 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
           const pt =
             projPt ??
             (cam.pitch > 0.1 || Math.abs(cam.bearing) > 0.1
-              ? projectWorldFallback(b.x, b.y, 1.5, cam, rect.width, rect.height)
+              ? projectWorldFallback(b.x, b.y, 0, cam, rect.width, rect.height)
               : {
                   x: rect.width / 2 + (b.x - cam.x) * cam.zoom,
                   y: rect.height / 2 - (b.y - cam.y) * cam.zoom,
@@ -801,7 +801,7 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
 
     // 4b. Gold Leader Line (#facc15) through #1 overall boat (independent toggle)
     if (s.toggles.leaderLine) {
-      drawGoldLeaderLine(ctx, s.wind, s.leadBoat, proj);
+      drawGoldLeaderLine(ctx, s.course, s.leadBoat, proj);
     }
 
     // 5. Red-to-White Start Line, Pre-Start 50m/100m Staging Lines & Finish Line
@@ -1923,14 +1923,14 @@ function drawLaylinesAndLadder(
     }
   }
 
-  // Perpendicular white wind-axis ladder rungs every 200m upwind from the start line (200m, 400m, 600m)
+  // Perpendicular white course-axis ladder rungs every 200m upwind from the start line (⊥ Start)
   const startCenterX = (course.pinEnd.x + course.rcBoat.x) * 0.5;
   const startCenterY = (course.pinEnd.y + course.rcBoat.y) * 0.5;
-  const twdRad = degToRad(wind.twd);
-  const wx = Math.sin(twdRad);
-  const wy = Math.cos(twdRad);
-  const px = Math.cos(twdRad);
-  const py = -Math.sin(twdRad);
+  const axisRad = degToRad(course.axisDeg);
+  const ax = Math.sin(axisRad);
+  const ay = Math.cos(axisRad);
+  const px = Math.cos(axisRad);
+  const py = -Math.sin(axisRad);
 
   const halfSpan = Math.max(360, course.beatLength * 0.42);
   const maxRung = Math.max(600, Math.floor(course.beatLength / 200) * 200);
@@ -1940,25 +1940,30 @@ function drawLaylinesAndLadder(
   }
 
   for (const dist of rungDistances) {
-    const cx = startCenterX + wx * dist;
-    const cy = startCenterY + wy * dist;
-
-    const x1 = cx - px * halfSpan;
-    const y1 = cy - py * halfSpan;
-    const x2 = cx + px * halfSpan;
-    const y2 = cy + py * halfSpan;
-
-    const sp1 = proj.toScreen(x1, y1, 0);
-    const sp2 = proj.toScreen(x2, y2, 0);
-    if (!sp1.visible || !sp2.visible) continue;
+    const cx = startCenterX + ax * dist;
+    const cy = startCenterY + ay * dist;
 
     ctx.setLineDash([8, 6]);
     ctx.lineWidth = 1.25;
     ctx.strokeStyle = 'rgba(248, 250, 252, 0.42)';
     ctx.beginPath();
-    ctx.moveTo(sp1.x, sp1.y);
-    ctx.lineTo(sp2.x, sp2.y);
-    ctx.stroke();
+    let rungStarted = false;
+    const rungSteps = 12;
+    for (let k = 0; k <= rungSteps; k++) {
+      const t = -halfSpan + (2 * halfSpan * k) / rungSteps;
+      const sp = proj.toScreen(cx + px * t, cy + py * t, 0);
+      if (!sp.visible || !Number.isFinite(sp.x) || !Number.isFinite(sp.y)) {
+        rungStarted = false;
+        continue;
+      }
+      if (!rungStarted) {
+        ctx.moveTo(sp.x, sp.y);
+        rungStarted = true;
+      } else {
+        ctx.lineTo(sp.x, sp.y);
+      }
+    }
+    if (rungStarted) ctx.stroke();
 
     const camProj = clamp((cam.x - cx) * px + (cam.y - cy) * py, -halfSpan + 45, halfSpan - 45);
     const lx = cx + px * camProj;
@@ -1991,33 +1996,61 @@ function drawLaylinesAndLadder(
 
 function drawGoldLeaderLine(
   ctx: CanvasRenderingContext2D,
-  wind: WindState,
+  course: CourseConfig,
   leadBoat: BoatState,
   proj: Projector3D
 ) {
   ctx.save();
-  const twdRad = degToRad(wind.twd);
-  const px = Math.cos(twdRad);
-  const py = -Math.sin(twdRad);
-  const halfSpan = 520;
+  const step = leadBoat.leg > 0 ? course.steps[leadBoat.leg - 1] : undefined;
+  let px: number;
+  let py: number;
 
-  const x1 = leadBoat.x - px * halfSpan;
-  const y1 = leadBoat.y - py * halfSpan;
-  const x2 = leadBoat.x + px * halfSpan;
-  const y2 = leadBoat.y + py * halfSpan;
-
-  const sp1 = proj.toScreen(x1, y1, 0);
-  const sp2 = proj.toScreen(x2, y2, 0);
-  if (sp1.visible && sp2.visible) {
-    ctx.strokeStyle = '#facc15';
-    ctx.globalAlpha = 0.85;
-    ctx.lineWidth = 1.4;
-    ctx.setLineDash([]);
-    ctx.beginPath();
-    ctx.moveTo(sp1.x, sp1.y);
-    ctx.lineTo(sp2.x, sp2.y);
-    ctx.stroke();
+  if (step?.kind === 'REACH_MARK' && step.target) {
+    const rdx = step.target.x - course.mark1.x;
+    const rdy = step.target.y - course.mark1.y;
+    const rlen = Math.hypot(rdx, rdy) || 1;
+    px = rdy / rlen;
+    py = -rdx / rlen;
+  } else if (step?.kind === 'FINISH_LINE' && step.finishDir === 'REACH_EAST') {
+    const reachRad = degToRad(course.axisDeg + 90);
+    px = Math.cos(reachRad);
+    py = -Math.sin(reachRad);
+  } else {
+    const axisRad = degToRad(course.axisDeg);
+    px = Math.cos(axisRad);
+    py = -Math.sin(axisRad);
   }
+
+  const halfSpan = Math.max(560, course.beatLength * 0.58);
+  const segs = 16;
+
+  ctx.strokeStyle = '#facc15';
+  ctx.globalAlpha = 0.85;
+  ctx.lineWidth = 1.4;
+  ctx.setLineDash([]);
+  ctx.beginPath();
+  let started = false;
+  for (let i = 0; i <= segs; i++) {
+    const t = -halfSpan + (2 * halfSpan * i) / segs;
+    const sp = proj.toScreen(leadBoat.x + px * t, leadBoat.y + py * t, 0);
+    if (
+      !sp.visible ||
+      !Number.isFinite(sp.x) ||
+      !Number.isFinite(sp.y) ||
+      Math.abs(sp.x) > 1e5 ||
+      Math.abs(sp.y) > 1e5
+    ) {
+      started = false;
+      continue;
+    }
+    if (!started) {
+      ctx.moveTo(sp.x, sp.y);
+      started = true;
+    } else {
+      ctx.lineTo(sp.x, sp.y);
+    }
+  }
+  if (started) ctx.stroke();
   ctx.restore();
 }
 
@@ -2317,12 +2350,49 @@ function drawCourseMarksAndDriftCircles(
           course.rcBoat.y + (lx * rgtY + ly * fwdY) * scaleM,
           lz * scaleM
         );
-      const bow = toW(0, 4.5, 0.7);
-      const stbdMid = toW(1.6, 0.5, 0.65);
-      const stbdStern = toW(1.4, -3.5, 0.55);
-      const portStern = toW(-1.4, -3.5, 0.55);
-      const portMid = toW(-1.6, 0.5, 0.65);
-      if (bow.visible && stbdMid.visible && stbdStern.visible && portStern.visible && portMid.visible) {
+      const wlBow = toW(0, 4.5, 0);
+      const wlStbdMid = toW(1.6, 0.5, 0);
+      const wlStbdStern = toW(1.4, -3.5, 0);
+      const wlPortStern = toW(-1.4, -3.5, 0);
+      const wlPortMid = toW(-1.6, 0.5, 0);
+      const bow = toW(0, 4.5, 0.55);
+      const stbdMid = toW(1.6, 0.5, 0.5);
+      const stbdStern = toW(1.4, -3.5, 0.45);
+      const portStern = toW(-1.4, -3.5, 0.45);
+      const portMid = toW(-1.6, 0.5, 0.5);
+      if (
+        wlBow.visible &&
+        wlStbdMid.visible &&
+        wlStbdStern.visible &&
+        wlPortStern.visible &&
+        wlPortMid.visible &&
+        bow.visible &&
+        stbdMid.visible &&
+        stbdStern.visible &&
+        portStern.visible &&
+        portMid.visible
+      ) {
+        // Hull waterline & topsides anchored at z = 0
+        ctx.fillStyle = '#94a3b8';
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 1.1;
+        const quads: [ScreenPt, ScreenPt, ScreenPt, ScreenPt][] = [
+          [wlBow, wlStbdMid, stbdMid, bow],
+          [wlStbdMid, wlStbdStern, stbdStern, stbdMid],
+          [wlStbdStern, wlPortStern, portStern, stbdStern],
+          [wlPortStern, wlPortMid, portMid, portStern],
+          [wlPortMid, wlBow, bow, portMid],
+        ];
+        for (const [a, b, c, d] of quads) {
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.lineTo(c.x, c.y);
+          ctx.lineTo(d.x, d.y);
+          ctx.closePath();
+          ctx.fill();
+        }
+
         ctx.fillStyle = '#e2e8f0';
         ctx.strokeStyle = '#0f172a';
         ctx.lineWidth = 1.4;
@@ -2337,8 +2407,8 @@ function drawCourseMarksAndDriftCircles(
         ctx.stroke();
 
         // Orange RC flag staff
-        const staffB = toW(0, 0.5, 0.7);
-        const staffT = toW(0, 0.5, 3.2);
+        const staffB = toW(0, 0.5, 0.55);
+        const staffT = toW(0, 0.5, 3.0);
         if (staffB.visible && staffT.visible) {
           ctx.beginPath();
           ctx.moveTo(staffB.x, staffB.y);
@@ -2678,17 +2748,19 @@ function drawIlca6Boat3D(
   const boomRad = degToRad(boomAngleDeg);
 
   // Local 3D (lx = starboard, ly = bow, lz = up) -> world -> screen
+  // Waterline points with lz === 0 project strictly onto z = 0 (sea level) so wakes & cones align flush.
   const toScr = (lx: number, ly: number, lz: number, applyHeel = true): ScreenPt => {
     const hx = applyHeel ? lx * cosH - lz * sinH : lx;
     const hz = applyHeel ? lx * sinH + lz * cosH : lz;
     const wx = boat.x + (hx * rgtX + ly * fwdX) * s;
     const wy = boat.y + (hx * rgtY + ly * fwdY) * s;
-    return proj.toScreen(wx, wy, Math.max(0, hz) * s);
+    const wz = lz === 0 && !applyHeel ? 0 : Math.max(0, hz) * s;
+    return proj.toScreen(wx, wy, wz);
   };
 
   ctx.save();
 
-  // Selection / Player water ring projected on sea surface
+  // Selection / Player water ring projected on sea surface (z = 0)
   if (isSelected && !isPlayer) {
     if (traceProjectedCircle(ctx, proj, boat.x, boat.y, 4.2 * s, 24)) {
       ctx.strokeStyle = 'rgba(250, 204, 21, 0.85)';
@@ -2706,8 +2778,8 @@ function drawIlca6Boat3D(
       ctx.lineWidth = 1.6;
       ctx.stroke();
     }
-    const bowExt0 = toScr(0, 2.8, 0.05, false);
-    const bowExt1 = toScr(0, 7.6, 0.05, false);
+    const bowExt0 = toScr(0, 2.8, 0, false);
+    const bowExt1 = toScr(0, 7.6, 0, false);
     if (bowExt0.visible && bowExt1.visible) {
       ctx.beginPath();
       ctx.moveTo(bowExt0.x, bowExt0.y);
@@ -2720,12 +2792,12 @@ function drawIlca6Boat3D(
     }
   }
 
-  // Waterline shadow under hull
-  const wlBow = toScr(0, 2.55, 0.02, false);
-  const wlStbd = toScr(0.65, 0.1, 0.02, false);
-  const wlStbdStern = toScr(0.46, -2.15, 0.02, false);
-  const wlPortStern = toScr(-0.46, -2.15, 0.02, false);
-  const wlPort = toScr(-0.65, 0.1, 0.02, false);
+  // Hull waterline strictly at sea level (z = 0), anchored directly on project(boat.x, boat.y, 0)
+  const wlBow = toScr(0, 2.6, 0, false);
+  const wlStbd = toScr(0.65, 0.15, 0, false);
+  const wlStbdStern = toScr(0.46, -2.2, 0, false);
+  const wlPortStern = toScr(-0.46, -2.2, 0, false);
+  const wlPort = toScr(-0.65, 0.15, 0, false);
   if (wlBow.visible && wlStbd.visible && wlStbdStern.visible && wlPortStern.visible && wlPort.visible) {
     ctx.beginPath();
     ctx.moveTo(wlBow.x, wlBow.y);
@@ -2734,17 +2806,46 @@ function drawIlca6Boat3D(
     ctx.lineTo(wlPortStern.x, wlPortStern.y);
     ctx.lineTo(wlPort.x, wlPort.y);
     ctx.closePath();
-    ctx.fillStyle = 'rgba(2, 6, 23, 0.45)';
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.55)';
     ctx.fill();
   }
 
-  // 3D Heeled Hull Deck
-  const dBow = toScr(0, 2.6, 0.36);
-  const dStbd = toScr(0.68, 0.15, 0.32);
-  const dStbdStern = toScr(0.48, -2.2, 0.25);
-  const dPortStern = toScr(-0.48, -2.2, 0.25);
-  const dPort = toScr(-0.68, 0.15, 0.32);
-  if (dBow.visible && dStbd.visible && dStbdStern.visible && dPortStern.visible && dPort.visible) {
+  // 3D Heeled Hull Topsides (connecting z = 0 waterline up to deck sheer) & Deck
+  const dBow = toScr(0, 2.6, 0.28);
+  const dStbd = toScr(0.68, 0.15, 0.24);
+  const dStbdStern = toScr(0.48, -2.2, 0.19);
+  const dPortStern = toScr(-0.48, -2.2, 0.19);
+  const dPort = toScr(-0.68, 0.15, 0.24);
+  if (
+    wlBow.visible &&
+    wlStbd.visible &&
+    wlStbdStern.visible &&
+    wlPortStern.visible &&
+    wlPort.visible &&
+    dBow.visible &&
+    dStbd.visible &&
+    dStbdStern.visible &&
+    dPortStern.visible &&
+    dPort.visible
+  ) {
+    ctx.fillStyle = isPlayer ? '#0891b2' : isTop3Ghost ? '#cbd5e1' : '#64748b';
+    const sideQuads: [ScreenPt, ScreenPt, ScreenPt, ScreenPt][] = [
+      [wlBow, wlStbd, dStbd, dBow],
+      [wlStbd, wlStbdStern, dStbdStern, dStbd],
+      [wlStbdStern, wlPortStern, dPortStern, dStbdStern],
+      [wlPortStern, wlPort, dPort, dPortStern],
+      [wlPort, wlBow, dBow, dPort],
+    ];
+    for (const [a, b, c, d] of sideQuads) {
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.lineTo(c.x, c.y);
+      ctx.lineTo(d.x, d.y);
+      ctx.closePath();
+      ctx.fill();
+    }
+
     ctx.beginPath();
     ctx.moveTo(dBow.x, dBow.y);
     ctx.lineTo(dStbd.x, dStbd.y);
@@ -2770,10 +2871,10 @@ function drawIlca6Boat3D(
     ctx.stroke();
   }
 
-  // Mast & Boom & Curved Triangular White Sail
+  // Mast & Boom & Curved Triangular White Sail rising upward (z > 0) from deck
   const mastY = 1.05;
-  const mastBase = toScr(0, mastY, 0.35);
-  const sailTack = toScr(0, mastY, 1.05);
+  const mastBase = toScr(0, mastY, 0.22);
+  const sailTack = toScr(0, mastY, 0.95);
   const mastHead = toScr(0, mastY, 5.75);
 
   const boomLen = 2.65;

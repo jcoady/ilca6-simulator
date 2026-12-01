@@ -536,46 +536,60 @@ export const RegattaMapLayer = forwardRef<RegattaMapHandle, RegattaMapLayerProps
           };
           safeJumpTo(camX, camY, camZoom, lat0, lon0, pitch, bearing);
         },
-        projectWorldPoint(wx, wy, wz, lat0, lon0, width, height) {
+        projectWorldPoint(wx, wy, wz, lat0, lon0, _width, height) {
           const map = mapRef.current;
           if (!map || !styleLoadedRef.current) return null;
           try {
             const { lat, lon } = metersToLatLon(wx, wy, lat0, lon0);
-            const transform = (
-              map as unknown as {
-                transform?: { mercatorMatrix?: ArrayLike<number> };
-              }
-            ).transform;
-            const m = transform?.mercatorMatrix;
-            if (m && m.length >= 16) {
-              const mc = MercatorCoordinate.fromLngLat([lon, lat], wz);
-              const mx = mc.x;
-              const my = mc.y;
-              const mz = mc.z;
-              const clipX = m[0] * mx + m[4] * my + m[8] * mz + m[12];
-              const clipY = m[1] * mx + m[5] * my + m[9] * mz + m[13];
-              const clipW = m[3] * mx + m[7] * my + m[11] * mz + m[15];
-              if (!Number.isFinite(clipW) || clipW <= 1e-6) {
+            const mapInternal = map as unknown as {
+              _camera?: {
+                projectedCamera?: {
+                  pixelMatrix?: ArrayLike<number>;
+                  pixelMatrix3D?: ArrayLike<number>;
+                  worldSize?: number;
+                  cameraToCenterDistance?: number;
+                  pixelsPerMeter?: number;
+                };
+              };
+              terrain?: unknown;
+              queryTerrainElevation?: (lngLat: [number, number]) => number | null;
+            };
+            const pc = mapInternal._camera?.projectedCamera;
+            const m = pc?.pixelMatrix3D ?? pc?.pixelMatrix;
+            const worldSize = pc?.worldSize;
+
+            if (pc && m && m.length >= 16 && typeof worldSize === 'number' && worldSize > 0) {
+              const mc = MercatorCoordinate.fromLngLat([lon, lat], 0);
+              const baseElev =
+                mapInternal.terrain && typeof mapInternal.queryTerrainElevation === 'function'
+                  ? mapInternal.queryTerrainElevation([lon, lat]) ?? 0
+                  : 0;
+              const px = mc.x * worldSize;
+              const py = mc.y * worldSize;
+              const pz = baseElev + wz;
+
+              const sxW = m[0] * px + m[4] * py + m[8] * pz + m[12];
+              const syW = m[1] * px + m[5] * py + m[9] * pz + m[13];
+              const sw = m[3] * px + m[7] * py + m[11] * pz + m[15];
+              if (!Number.isFinite(sw) || sw <= 1e-6) {
                 return { x: 0, y: 0, visible: false, pixelsPerMeter: 0 };
               }
-              const sx = (clipX / clipW + 1) * 0.5 * width;
-              const sy = (1 - clipY / clipW) * 0.5 * height;
-              const meterScale = mc.meterInMercatorCoordinateUnits();
-              // Compute local pixels-per-meter using vertical clip derivative for 1m
-              const clipX1 = clipX + m[8] * meterScale;
-              const clipY1 = clipY + m[9] * meterScale;
-              const clipW1 = clipW + m[11] * meterScale;
-              let ppm = lastCameraRef.current.camZoom;
-              if (clipW1 > 1e-6) {
-                const sx1 = (clipX1 / clipW1 + 1) * 0.5 * width;
-                const sy1 = (1 - clipY1 / clipW1) * 0.5 * height;
-                const dist = Math.hypot(sx1 - sx, sy1 - sy);
-                if (dist > 0.001 && Number.isFinite(dist)) {
-                  ppm = dist / Math.max(0.15, Math.sin(Math.max(15, lastCameraRef.current.pitch) * Math.PI / 180));
-                }
-              }
-              return { x: sx, y: sy, visible: true, pixelsPerMeter: ppm };
+              const sx = sxW / sw;
+              const sy = syW / sw;
+              const camDist = pc.cameraToCenterDistance || height * 1.49;
+              const meterWorldPx = mc.meterInMercatorCoordinateUnits() * worldSize;
+              const localPpm = meterWorldPx * (camDist / sw);
+              return {
+                x: sx,
+                y: sy,
+                visible: Number.isFinite(sx) && Number.isFinite(sy),
+                pixelsPerMeter:
+                  Number.isFinite(localPpm) && localPpm > 0
+                    ? localPpm
+                    : lastCameraRef.current.camZoom,
+              };
             }
+
             if (wz === 0) {
               const pt = map.project([lon, lat]);
               return {
