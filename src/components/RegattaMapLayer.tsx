@@ -6,14 +6,16 @@ import {
   useRef,
   useState,
 } from 'react';
-import { Map as MapLibreMap, setWorkerUrl } from 'maplibre-gl';
+import { Map as MapLibreMap, MercatorCoordinate, setWorkerUrl } from 'maplibre-gl';
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import {
   canvasZoomToMapLibreZoom,
   clamp,
+  latLonToMeters,
   metersToLatLon,
 } from '../sim/math';
+import { VENUE_BATHYMETRY_GEOJSON } from '../services/bathymetry';
 
 // Configure Vite ESM worker URL so MapLibre vector tile decoding works reliably in dev & prod
 setWorkerUrl(maplibreWorkerUrl);
@@ -21,14 +23,38 @@ setWorkerUrl(maplibreWorkerUrl);
 const PRIMARY_STYLE_URL = 'https://tiles.openfreemap.org/styles/dark';
 const FALLBACK_STYLE_URL = 'https://tiles.openfreemap.org/styles/fiord';
 
+export interface ProjectedScreenPoint {
+  x: number;
+  y: number;
+  visible: boolean;
+  pixelsPerMeter: number;
+}
+
 export interface RegattaMapHandle {
   syncCamera: (
     camX: number,
     camY: number,
     camZoom: number,
     originLat: number,
-    originLon: number
+    originLon: number,
+    pitch?: number,
+    bearing?: number
   ) => void;
+  projectWorldPoint: (
+    wx: number,
+    wy: number,
+    wz: number,
+    originLat: number,
+    originLon: number,
+    width: number,
+    height: number
+  ) => ProjectedScreenPoint | null;
+  unprojectScreenPoint: (
+    sx: number,
+    sy: number,
+    originLat: number,
+    originLon: number
+  ) => { x: number; y: number } | null;
   checkWaterAtLatLon: (
     lat: number,
     lon: number,
@@ -39,6 +65,8 @@ export interface RegattaMapHandle {
 
 interface RegattaMapLayerProps {
   visible: boolean;
+  is3D?: boolean;
+  showDepth?: boolean;
   originLat: number;
   originLon: number;
   onMapReadyChange?: (ready: boolean) => void;
@@ -105,31 +133,195 @@ function tuneRaceSenseStyle(map: MapLibreMap) {
   }
 }
 
+const TERRAIN_SOURCE_ID = 'terrain-dem';
+const DEPTH_SOURCE_ID = 'venue-bathymetry';
+const DEPTH_FILL_LAYER_ID = 'venue-bathymetry-fill';
+const DEPTH_LINE_LAYER_ID = 'venue-bathymetry-line';
+
+function apply3DEnvironment(map: MapLibreMap, enabled: boolean) {
+  try {
+    if (enabled) {
+      if (!map.getSource(TERRAIN_SOURCE_ID)) {
+        map.addSource(TERRAIN_SOURCE_ID, {
+          type: 'raster-dem',
+          tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],
+          encoding: 'terrarium',
+          tileSize: 256,
+          maxzoom: 15,
+        });
+      }
+      map.setTerrain({ source: TERRAIN_SOURCE_ID, exaggeration: 1.5 });
+      map.setSky({
+        'sky-color': '#0b182e',
+        'horizon-color': '#1b3554',
+        'fog-color': '#0b172a',
+        'fog-ground-blend': 0.45,
+        'horizon-fog-blend': 0.8,
+        'sky-horizon-blend': 0.65,
+        'atmosphere-blend': 0.55,
+      });
+    } else {
+      if (map.getTerrain()) {
+        map.setTerrain(null as unknown as Parameters<MapLibreMap['setTerrain']>[0]);
+      }
+      map.setSky(undefined as unknown as Parameters<MapLibreMap['setSky']>[0]);
+    }
+  } catch (err) {
+    console.warn('[RegattaMapLayer] 3D terrain/sky warning:', err);
+  }
+}
+
+function applyDepthLayer(map: MapLibreMap, showDepth: boolean) {
+  try {
+    if (!map.getSource(DEPTH_SOURCE_ID)) {
+      map.addSource(DEPTH_SOURCE_ID, {
+        type: 'geojson',
+        data: VENUE_BATHYMETRY_GEOJSON as never,
+      });
+    }
+
+    // Insert bathymetry right above water fill layers so land/piers/breakwaters stay crisp above it
+    let beforeLayerId: string | undefined;
+    const style = map.getStyle();
+    if (style?.layers) {
+      let foundWater = false;
+      for (const layer of style.layers) {
+        if (layer.id === DEPTH_FILL_LAYER_ID || layer.id === DEPTH_LINE_LAYER_ID) continue;
+        const idLower = layer.id.toLowerCase();
+        if (layer.type === 'fill' && idLower.includes('water')) {
+          foundWater = true;
+        } else if (foundWater) {
+          beforeLayerId = layer.id;
+          break;
+        }
+      }
+    }
+
+    if (!map.getLayer(DEPTH_FILL_LAYER_ID)) {
+      map.addLayer(
+        {
+          id: DEPTH_FILL_LAYER_ID,
+          type: 'fill',
+          source: DEPTH_SOURCE_ID,
+          layout: {
+            visibility: showDepth ? 'visible' : 'none',
+          },
+          paint: {
+            'fill-color': [
+              'match',
+              ['get', 'depthBand'],
+              'very-shallow',
+              '#22d3ee',
+              'shallow',
+              '#0ea5e9',
+              'shoal',
+              '#0284c7',
+              '#0ea5e9',
+            ],
+            'fill-opacity': [
+              'match',
+              ['get', 'depthBand'],
+              'very-shallow',
+              0.24,
+              'shallow',
+              0.16,
+              'shoal',
+              0.1,
+              0.14,
+            ],
+          },
+        },
+        beforeLayerId
+      );
+    } else {
+      map.setLayoutProperty(DEPTH_FILL_LAYER_ID, 'visibility', showDepth ? 'visible' : 'none');
+    }
+
+    if (!map.getLayer(DEPTH_LINE_LAYER_ID)) {
+      map.addLayer(
+        {
+          id: DEPTH_LINE_LAYER_ID,
+          type: 'line',
+          source: DEPTH_SOURCE_ID,
+          layout: {
+            visibility: showDepth ? 'visible' : 'none',
+          },
+          paint: {
+            'line-color': [
+              'match',
+              ['get', 'depthBand'],
+              'very-shallow',
+              'rgba(103, 232, 249, 0.55)',
+              'shallow',
+              'rgba(56, 189, 248, 0.42)',
+              'rgba(14, 165, 233, 0.3)',
+            ],
+            'line-width': 1.25,
+            'line-dasharray': [4, 3],
+          },
+        },
+        beforeLayerId
+      );
+    } else {
+      map.setLayoutProperty(DEPTH_LINE_LAYER_ID, 'visibility', showDepth ? 'visible' : 'none');
+    }
+  } catch (err) {
+    console.warn('[RegattaMapLayer] Bathymetry layer warning:', err);
+  }
+}
+
 export const RegattaMapLayer = forwardRef<RegattaMapHandle, RegattaMapLayerProps>(
-  ({ visible, originLat, originLon, onMapReadyChange, onMapStatusChange }, ref) => {
+  (
+    {
+      visible,
+      is3D = false,
+      showDepth = false,
+      originLat,
+      originLon,
+      onMapReadyChange,
+      onMapStatusChange,
+    },
+    ref
+  ) => {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const mapRef = useRef<MapLibreMap | null>(null);
     const styleLoadedRef = useRef<boolean>(false);
     const fallbackTriedRef = useRef<boolean>(false);
+    const is3DRef = useRef<boolean>(is3D);
+    is3DRef.current = is3D;
+    const showDepthRef = useRef<boolean>(showDepth);
+    showDepthRef.current = showDepth;
     const lastCameraRef = useRef<{
       camX: number;
       camY: number;
       camZoom: number;
       originLat: number;
       originLon: number;
+      pitch: number;
+      bearing: number;
     }>({
       camX: 0,
       camY: 120,
       camZoom: 1.45,
       originLat,
       originLon,
+      pitch: 0,
+      bearing: 0,
     });
 
     const [mapReady, setMapReady] = useState<boolean>(false);
     const [offlineFailed, setOfflineFailed] = useState<boolean>(false);
 
     const safeJumpTo = useCallback(
-      (camX: number, camY: number, camZoom: number, lat0: number, lon0: number) => {
+      (
+        camX: number,
+        camY: number,
+        camZoom: number,
+        lat0: number,
+        lon0: number,
+        pitch = 0,
+        bearing = 0
+      ) => {
         const map = mapRef.current;
         if (!map || !styleLoadedRef.current) return;
         const { lat, lon } = metersToLatLon(camX, camY, lat0, lon0);
@@ -145,6 +337,8 @@ export const RegattaMapLayer = forwardRef<RegattaMapHandle, RegattaMapLayerProps
           map.jumpTo({
             center: [lon, lat],
             zoom: mapZoom,
+            pitch: clamp(pitch, 0, 65),
+            bearing,
           });
         } catch {
           // Guard so MapLibre errors can never abort a canvas render frame
@@ -157,13 +351,35 @@ export const RegattaMapLayer = forwardRef<RegattaMapHandle, RegattaMapLayerProps
       onMapReadyChange?.(mapReady && !offlineFailed);
     }, [mapReady, offlineFailed, onMapReadyChange]);
 
+    // Toggle 3D terrain & sky/horizon fog when 3D mode changes
+    useEffect(() => {
+      const map = mapRef.current;
+      if (!map || !styleLoadedRef.current) return;
+      apply3DEnvironment(map, is3D);
+    }, [is3D]);
+
+    // Toggle Depth bathymetry overlay when showDepth changes
+    useEffect(() => {
+      const map = mapRef.current;
+      if (!map || !styleLoadedRef.current) return;
+      applyDepthLayer(map, showDepth);
+    }, [showDepth]);
+
     // Re-center MapLibre immediately when venue originLat/originLon changes
     useEffect(() => {
       const last = lastCameraRef.current;
       if (last.originLat !== originLat || last.originLon !== originLon) {
         last.originLat = originLat;
         last.originLon = originLon;
-        safeJumpTo(last.camX, last.camY, last.camZoom, originLat, originLon);
+        safeJumpTo(
+          last.camX,
+          last.camY,
+          last.camZoom,
+          originLat,
+          originLon,
+          last.pitch,
+          last.bearing
+        );
       }
     }, [originLat, originLon, safeJumpTo]);
 
@@ -180,7 +396,9 @@ export const RegattaMapLayer = forwardRef<RegattaMapHandle, RegattaMapLayerProps
               last.camY,
               last.camZoom,
               last.originLat,
-              last.originLon
+              last.originLon,
+              last.pitch,
+              last.bearing
             );
           } catch {
             // Ignore resize error
@@ -233,7 +451,9 @@ export const RegattaMapLayer = forwardRef<RegattaMapHandle, RegattaMapLayerProps
           last.camY,
           last.camZoom,
           last.originLat,
-          last.originLon
+          last.originLon,
+          last.pitch,
+          last.bearing
         );
       };
 
@@ -249,6 +469,8 @@ export const RegattaMapLayer = forwardRef<RegattaMapHandle, RegattaMapLayerProps
       map.on('style.load', () => {
         styleLoadedRef.current = true;
         tuneRaceSenseStyle(map);
+        applyDepthLayer(map, showDepthRef.current);
+        apply3DEnvironment(map, is3DRef.current);
         setOfflineFailed(false);
         setMapReady(true);
         onMapStatusChange?.('ready');
@@ -258,7 +480,9 @@ export const RegattaMapLayer = forwardRef<RegattaMapHandle, RegattaMapLayerProps
           last.camY,
           last.camZoom,
           last.originLat,
-          last.originLon
+          last.originLon,
+          last.pitch,
+          last.bearing
         );
       });
 
@@ -300,15 +524,81 @@ export const RegattaMapLayer = forwardRef<RegattaMapHandle, RegattaMapLayerProps
     useImperativeHandle(
       ref,
       () => ({
-        syncCamera(camX, camY, camZoom, lat0, lon0) {
+        syncCamera(camX, camY, camZoom, lat0, lon0, pitch = 0, bearing = 0) {
           lastCameraRef.current = {
             camX,
             camY,
             camZoom,
             originLat: lat0,
             originLon: lon0,
+            pitch,
+            bearing,
           };
-          safeJumpTo(camX, camY, camZoom, lat0, lon0);
+          safeJumpTo(camX, camY, camZoom, lat0, lon0, pitch, bearing);
+        },
+        projectWorldPoint(wx, wy, wz, lat0, lon0, width, height) {
+          const map = mapRef.current;
+          if (!map || !styleLoadedRef.current) return null;
+          try {
+            const { lat, lon } = metersToLatLon(wx, wy, lat0, lon0);
+            const transform = (
+              map as unknown as {
+                transform?: { mercatorMatrix?: ArrayLike<number> };
+              }
+            ).transform;
+            const m = transform?.mercatorMatrix;
+            if (m && m.length >= 16) {
+              const mc = MercatorCoordinate.fromLngLat([lon, lat], wz);
+              const mx = mc.x;
+              const my = mc.y;
+              const mz = mc.z;
+              const clipX = m[0] * mx + m[4] * my + m[8] * mz + m[12];
+              const clipY = m[1] * mx + m[5] * my + m[9] * mz + m[13];
+              const clipW = m[3] * mx + m[7] * my + m[11] * mz + m[15];
+              if (!Number.isFinite(clipW) || clipW <= 1e-6) {
+                return { x: 0, y: 0, visible: false, pixelsPerMeter: 0 };
+              }
+              const sx = (clipX / clipW + 1) * 0.5 * width;
+              const sy = (1 - clipY / clipW) * 0.5 * height;
+              const meterScale = mc.meterInMercatorCoordinateUnits();
+              // Compute local pixels-per-meter using vertical clip derivative for 1m
+              const clipX1 = clipX + m[8] * meterScale;
+              const clipY1 = clipY + m[9] * meterScale;
+              const clipW1 = clipW + m[11] * meterScale;
+              let ppm = lastCameraRef.current.camZoom;
+              if (clipW1 > 1e-6) {
+                const sx1 = (clipX1 / clipW1 + 1) * 0.5 * width;
+                const sy1 = (1 - clipY1 / clipW1) * 0.5 * height;
+                const dist = Math.hypot(sx1 - sx, sy1 - sy);
+                if (dist > 0.001 && Number.isFinite(dist)) {
+                  ppm = dist / Math.max(0.15, Math.sin(Math.max(15, lastCameraRef.current.pitch) * Math.PI / 180));
+                }
+              }
+              return { x: sx, y: sy, visible: true, pixelsPerMeter: ppm };
+            }
+            if (wz === 0) {
+              const pt = map.project([lon, lat]);
+              return {
+                x: pt.x,
+                y: pt.y,
+                visible: true,
+                pixelsPerMeter: lastCameraRef.current.camZoom,
+              };
+            }
+            return null;
+          } catch {
+            return null;
+          }
+        },
+        unprojectScreenPoint(sx, sy, lat0, lon0) {
+          const map = mapRef.current;
+          if (!map || !styleLoadedRef.current) return null;
+          try {
+            const lngLat = map.unproject([sx, sy]);
+            return latLonToMeters(lngLat.lat, lngLat.lng, lat0, lon0);
+          } catch {
+            return null;
+          }
         },
         checkWaterAtScreenPoint(sx, sy) {
           const map = mapRef.current;
