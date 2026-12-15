@@ -160,6 +160,19 @@ export const TopLeftToggles: React.FC<TopLeftTogglesProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => onChangeDuration(35)}
+            aria-pressed={targetDurationMinutes === 35}
+            title="2026 Youth Worlds target duration (35 min)"
+            className={`px-2 py-1 rounded text-[11px] font-mono font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+              targetDurationMinutes === 35
+                ? 'bg-pink-500/25 text-pink-200 border border-pink-400/50'
+                : 'text-slate-400 border border-transparent hover:text-slate-200'
+            }`}
+          >
+            35m Youth
+          </button>
+          <button
+            type="button"
             onClick={() => onChangeDuration(48)}
             aria-pressed={targetDurationMinutes === 48}
             className={`px-2 py-1 rounded text-[11px] font-mono font-semibold whitespace-nowrap transition-colors cursor-pointer ${

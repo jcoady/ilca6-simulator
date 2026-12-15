@@ -8,6 +8,7 @@ import {
   SanPedroAreaMode,
   ShippingZoneGeo,
   TargetRaceDuration,
+  VilamouraAreaMode,
 } from '../types/regatta';
 
 export const SHORE_BUFFER_METERS = 1000;
@@ -195,6 +196,82 @@ export function isPointInFortalezaIracema(
   );
 }
 
+/**
+ * 2026 Youth Sailing World Championships (Vilamoura, Portugal) — Addendum 2 Racing Areas (850m radius)
+ */
+export const VILAMOURA_RACING_AREAS: Record<
+  VilamouraAreaMode,
+  { id: VilamouraAreaMode; label: string; shortLabel: string; lat: number; lon: number; radiusM: number }
+> = {
+  charlie: {
+    id: 'charlie',
+    label: 'Course Charlie',
+    shortLabel: 'Charlie',
+    lat: 37.057,
+    lon: -8.14,
+    radiusM: 850,
+  },
+  alpha: {
+    id: 'alpha',
+    label: 'Course Alpha',
+    shortLabel: 'Alpha',
+    lat: 37.055,
+    lon: -8.12,
+    radiusM: 850,
+  },
+  bravo: {
+    id: 'bravo',
+    label: 'Course Bravo',
+    shortLabel: 'Bravo',
+    lat: 37.052,
+    lon: -8.096,
+    radiusM: 850,
+  },
+};
+
+export function isNearVilamoura(lat: number, lon: number): boolean {
+  return lat >= 36.96 && lat <= 37.14 && lon >= -8.28 && lon <= -7.96;
+}
+
+export function getVilamouraAreaCenter(mode: VilamouraAreaMode): {
+  lat: number;
+  lon: number;
+  radiusM: number;
+  label: string;
+} {
+  return VILAMOURA_RACING_AREAS[mode];
+}
+
+export function detectVilamouraArea(
+  lat: number,
+  lon: number
+): VilamouraAreaMode | null {
+  if (!isNearVilamoura(lat, lon)) return null;
+  let best: VilamouraAreaMode = 'charlie';
+  let bestDist = Infinity;
+  for (const key of ['charlie', 'alpha', 'bravo'] as const) {
+    const c = VILAMOURA_RACING_AREAS[key];
+    const off = latLonToMeters(lat, lon, c.lat, c.lon);
+    const d = Math.hypot(off.x, off.y);
+    if (d < bestDist) {
+      bestDist = d;
+      best = key;
+    }
+  }
+  return best;
+}
+
+export function isPointInVilamouraCircle(
+  lat: number,
+  lon: number,
+  mode: VilamouraAreaMode,
+  marginM: number = 0
+): boolean {
+  const c = VILAMOURA_RACING_AREAS[mode];
+  const off = latLonToMeters(lat, lon, c.lat, c.lon);
+  return Math.hypot(off.x, off.y) <= Math.max(0, c.radiusM - marginM);
+}
+
 const TSS_SEAMARK_TYPES = new Set([
   'separation_lane',
   'separation_zone',
@@ -324,6 +401,8 @@ export interface SolvedCoursePlacement {
   sanPedroAreaNumber: SanPedroActiveArea | null;
   inSf2ACircle: boolean;
   inIracemaCircle: boolean;
+  inVilamouraCircle: boolean;
+  vilamouraArea: VilamouraAreaMode | null;
   insideRacingAreaBox: boolean;
   nudgedMeters: number;
   beatSteppedDown: boolean;
@@ -1037,6 +1116,8 @@ export function solveCourseWithShoreClearance(params: {
   designatedArea?: SanPedroActiveArea | null;
   constrainToSf2a?: boolean;
   constrainToIracema?: boolean;
+  vilamouraArea?: VilamouraAreaMode | null;
+  constrainToVilamoura?: boolean;
 }): SolvedCoursePlacement {
   const {
     courseOptions,
@@ -1049,6 +1130,8 @@ export function solveCourseWithShoreClearance(params: {
     designatedArea,
     constrainToSf2a,
     constrainToIracema,
+    vilamouraArea,
+    constrainToVilamoura,
   } = params;
 
   const activeAreaNum: SanPedroActiveArea | null =
@@ -1059,11 +1142,18 @@ export function solveCourseWithShoreClearance(params: {
     activeAreaNum === null &&
     isNearFortaleza(originLat, originLon) &&
     (constrainToIracema ?? isPointInFortalezaIracema(originLat, originLon));
+  const resolvedVilamouraArea: VilamouraAreaMode | null =
+    activeAreaNum === null && !useIracemaConstraint && isNearVilamoura(originLat, originLon)
+      ? vilamouraArea ?? detectVilamouraArea(originLat, originLon) ?? 'charlie'
+      : null;
+  const useVilamouraConstraint =
+    resolvedVilamouraArea !== null && (constrainToVilamoura ?? true);
   const inDesignatedArea = activeAreaNum !== null;
-  const hasShoreOverride = inDesignatedArea || useIracemaConstraint;
+  const hasShoreOverride = inDesignatedArea || useIracemaConstraint || useVilamouraConstraint;
 
-  // Inside a designated Racing Area (San Pedro Area 1/2 or Fortaleza Iracema), override the 1,000m
-  // shore/breakwater rule so the solver keeps the course inside the official racing circle while staying on water (>= 40m from shore/groynes).
+  // Inside a designated Racing Area (San Pedro Area 1/2, Fortaleza Iracema, or Vilamoura Charlie/Alpha/Bravo),
+  // override the 1,000m shore/breakwater rule so the solver keeps the course inside the official racing circle
+  // while staying on water (>= 40m from shore/groynes/breakwaters).
   const shoreBuffer = hasShoreOverride
     ? DESIGNATED_RACING_AREA_SHORE_BUFFER_METERS
     : SHORE_BUFFER_METERS;
@@ -1157,6 +1247,13 @@ export function solveCourseWithShoreClearance(params: {
     originLat,
     originLon
   );
+  const vilamouraGeo = resolvedVilamouraArea
+    ? VILAMOURA_RACING_AREAS[resolvedVilamouraArea]
+    : null;
+  const vilamouraLocalCenter = vilamouraGeo
+    ? latLonToMeters(vilamouraGeo.lat, vilamouraGeo.lon, originLat, originLon)
+    : null;
+
   const activeCircleConstraint: LocalCircleConstraint | undefined = useSf2aConstraint
     ? sf2aCircle
     : useIracemaConstraint
@@ -1164,6 +1261,12 @@ export function solveCourseWithShoreClearance(params: {
         centerX: iracemaLocalCenter.x,
         centerY: iracemaLocalCenter.y,
         radiusM: FORTALEZA_IRACEMA_AREA.radiusM - 10,
+      }
+    : useVilamouraConstraint && vilamouraGeo && vilamouraLocalCenter
+    ? {
+        centerX: vilamouraLocalCenter.x,
+        centerY: vilamouraLocalCenter.y,
+        radiusM: vilamouraGeo.radiusM - 10,
       }
     : undefined;
 
@@ -1182,6 +1285,21 @@ export function solveCourseWithShoreClearance(params: {
     return true;
   };
 
+  const checkInVilamouraCircle = (pts: Point2D[], dx: number, dy: number): boolean => {
+    if (!vilamouraGeo || !vilamouraLocalCenter) return false;
+    for (let i = 0; i < pts.length; i++) {
+      const px = pts[i].x + dx;
+      const py = pts[i].y + dy;
+      if (
+        Math.hypot(px - vilamouraLocalCenter.x, py - vilamouraLocalCenter.y) >
+        vilamouraGeo.radiusM
+      ) {
+        return false;
+      }
+    }
+    return true;
+  };
+
   const initialCourse = buildCourse({
     ...courseOptions,
     originLat,
@@ -1189,6 +1307,8 @@ export function solveCourseWithShoreClearance(params: {
     sanPedroAreaNumber: activeAreaNum,
     constrainToSf2a: useSf2aConstraint,
     constrainToIracema: useIracemaConstraint,
+    constrainToVilamoura: useVilamouraConstraint,
+    vilamouraArea: resolvedVilamouraArea,
   });
 
   if (
@@ -1208,6 +1328,8 @@ export function solveCourseWithShoreClearance(params: {
         sanPedroAreaNumber: null,
         inSf2ACircle: false,
         inIracemaCircle: false,
+        inVilamouraCircle: false,
+        vilamouraArea: null,
         insideRacingAreaBox: true,
         shoreNudgedMeters: 0,
       },
@@ -1220,6 +1342,8 @@ export function solveCourseWithShoreClearance(params: {
       sanPedroAreaNumber: null,
       inSf2ACircle: false,
       inIracemaCircle: false,
+      inVilamouraCircle: false,
+      vilamouraArea: null,
       insideRacingAreaBox: true,
       nudgedMeters: 0,
       beatSteppedDown: false,
@@ -1262,6 +1386,8 @@ export function solveCourseWithShoreClearance(params: {
             sanPedroAreaNumber: activeAreaNum,
             constrainToSf2a: useSf2aConstraint,
             constrainToIracema: useIracemaConstraint,
+            constrainToVilamoura: useVilamouraConstraint,
+            vilamouraArea: resolvedVilamouraArea,
           });
     const basePoints = getCourseClearancePoints(candCourse);
 
@@ -1304,6 +1430,7 @@ export function solveCourseWithShoreClearance(params: {
         : null;
       const inSf2A = checkInSf2aCircle(basePoints, 0, 0);
       const inIracema = checkInIracemaCircle(basePoints, 0, 0);
+      const inVilamoura = checkInVilamouraCircle(basePoints, 0, 0);
       return {
         course: {
           ...candCourse,
@@ -1314,6 +1441,8 @@ export function solveCourseWithShoreClearance(params: {
           sanPedroAreaNumber: activeAreaNum,
           inSf2ACircle: inSf2A,
           inIracemaCircle: inIracema,
+          inVilamouraCircle: inVilamoura,
+          vilamouraArea: resolvedVilamouraArea,
           insideRacingAreaBox: true,
           shoreNudgedMeters: 0,
         },
@@ -1326,6 +1455,8 @@ export function solveCourseWithShoreClearance(params: {
         sanPedroAreaNumber: activeAreaNum,
         inSf2ACircle: inSf2A,
         inIracemaCircle: inIracema,
+        inVilamouraCircle: inVilamoura,
+        vilamouraArea: resolvedVilamouraArea,
         insideRacingAreaBox: true,
         nudgedMeters: 0,
         beatSteppedDown: bIdx > 0,
@@ -1507,6 +1638,8 @@ export function solveCourseWithShoreClearance(params: {
               sanPedroAreaNumber: activeAreaNum,
               inSf2ACircle: inSf2A,
               inIracemaCircle: false,
+              inVilamouraCircle: false,
+              vilamouraArea: null,
               insideRacingAreaBox: true,
               shoreNudgedMeters: nudgedMeters,
             },
@@ -1519,6 +1652,8 @@ export function solveCourseWithShoreClearance(params: {
             sanPedroAreaNumber: activeAreaNum,
             inSf2ACircle: inSf2A,
             inIracemaCircle: false,
+            inVilamouraCircle: false,
+            vilamouraArea: null,
             insideRacingAreaBox: true,
             nudgedMeters,
             beatSteppedDown: bIdx > 0,
@@ -1616,6 +1751,8 @@ export function solveCourseWithShoreClearance(params: {
             sanPedroAreaNumber: null,
             inSf2ACircle: false,
             inIracemaCircle: false,
+            inVilamouraCircle: false,
+            vilamouraArea: null,
             insideRacingAreaBox: true,
             shoreNudgedMeters: nudgedMeters,
           },
@@ -1628,6 +1765,8 @@ export function solveCourseWithShoreClearance(params: {
           sanPedroAreaNumber: null,
           inSf2ACircle: false,
           inIracemaCircle: false,
+          inVilamouraCircle: false,
+          vilamouraArea: null,
           insideRacingAreaBox: true,
           nudgedMeters,
           beatSteppedDown: bIdx > 0,
@@ -1671,6 +1810,7 @@ export function solveCourseWithShoreClearance(params: {
   const bestPts = getCourseClearancePoints(best.course);
   const fallbackInSf2A = checkInSf2aCircle(bestPts, best.dx, best.dy);
   const fallbackInIracema = checkInIracemaCircle(bestPts, best.dx, best.dy);
+  const fallbackInVilamoura = checkInVilamouraCircle(bestPts, best.dx, best.dy);
 
   return {
     course: {
@@ -1682,6 +1822,8 @@ export function solveCourseWithShoreClearance(params: {
       sanPedroAreaNumber: activeAreaNum,
       inSf2ACircle: fallbackInSf2A,
       inIracemaCircle: fallbackInIracema,
+      inVilamouraCircle: fallbackInVilamoura,
+      vilamouraArea: resolvedVilamouraArea,
       insideRacingAreaBox: best.insideBox,
       shoreNudgedMeters: nudgedMeters,
     },
@@ -1694,6 +1836,8 @@ export function solveCourseWithShoreClearance(params: {
     sanPedroAreaNumber: activeAreaNum,
     inSf2ACircle: fallbackInSf2A,
     inIracemaCircle: fallbackInIracema,
+    inVilamouraCircle: fallbackInVilamoura,
+    vilamouraArea: resolvedVilamouraArea,
     insideRacingAreaBox: best.insideBox,
     nudgedMeters,
     beatSteppedDown: best.beatSteppedDown,

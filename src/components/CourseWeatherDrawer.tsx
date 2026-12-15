@@ -24,13 +24,17 @@ import {
   SAN_PEDRO_2026_VENUE,
   SAN_PEDRO_OFFLINE_FALLBACK,
   searchLocations,
+  VILAMOURA_2026_VENUE,
+  VILAMOURA_OFFLINE_FALLBACK,
 } from '../services/openMeteo';
 import { calculateBeatLengthForTargetDuration } from '../sim/course';
 import {
   FORTALEZA_IRACEMA_AREA,
   getSanPedroAreaCenter,
+  getVilamouraAreaCenter,
   isNearFortaleza,
   isNearSanPedro,
+  isNearVilamoura,
   resolveSanPedroActiveArea,
 } from '../services/shoreline';
 import {
@@ -38,6 +42,7 @@ import {
   SanPedroAreaMode,
   TargetRaceDuration,
   VenueConfig,
+  VilamouraAreaMode,
   WeatherConfig,
 } from '../types/regatta';
 
@@ -51,6 +56,7 @@ interface CourseWeatherDrawerProps {
   venue: VenueConfig;
   weather: WeatherConfig;
   sanPedroAreaMode: SanPedroAreaMode;
+  vilamouraAreaMode: VilamouraAreaMode;
   onApplySetup: (params: {
     format: CourseFormat;
     autoScaleToWind: boolean;
@@ -59,6 +65,7 @@ interface CourseWeatherDrawerProps {
     venue: VenueConfig;
     weather: WeatherConfig;
     sanPedroAreaMode: SanPedroAreaMode;
+    vilamouraAreaMode: VilamouraAreaMode;
   }) => void;
   onEnterPlaceOnWater: () => void;
 }
@@ -122,6 +129,7 @@ const DURATION_OPTIONS: {
 }[] = [
   { id: 15, label: 'Short (< 20m)', subtitle: '14–16m · Sprint' },
   { id: 30, label: '30 min', subtitle: 'Practice Race' },
+  { id: 35, label: '35 min', subtitle: 'Youth Worlds' },
   { id: 48, label: 'Full (45–50m)', subtitle: 'Championship' },
 ];
 
@@ -135,6 +143,7 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
   venue,
   weather,
   sanPedroAreaMode,
+  vilamouraAreaMode,
   onApplySetup,
   onEnterPlaceOnWater,
 }) => {
@@ -148,6 +157,8 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
   const [draftWeather, setDraftWeather] = useState<WeatherConfig>(weather);
   const [draftAreaMode, setDraftAreaMode] =
     useState<SanPedroAreaMode>(sanPedroAreaMode);
+  const [draftVilamouraArea, setDraftVilamouraArea] =
+    useState<VilamouraAreaMode>(vilamouraAreaMode);
 
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [searchResults, setSearchResults] = useState<GeocodingResult[]>([]);
@@ -165,6 +176,7 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
       setDraftVenue(venue);
       setDraftWeather(weather);
       setDraftAreaMode(sanPedroAreaMode);
+      setDraftVilamouraArea(vilamouraAreaMode);
       setStatusNote(null);
     }
   }, [
@@ -176,6 +188,7 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
     venue,
     weather,
     sanPedroAreaMode,
+    vilamouraAreaMode,
   ]);
 
   if (!isOpen) return null;
@@ -247,6 +260,11 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
             originLat: FORTALEZA_IRACEMA_AREA.lat,
             originLon: FORTALEZA_IRACEMA_AREA.lon,
           }
+        : isNearVilamoura(targetVenue.originLat, targetVenue.originLon)
+        ? (() => {
+            const center = getVilamouraAreaCenter(draftVilamouraArea);
+            return { ...targetVenue, originLat: center.lat, originLon: center.lon };
+          })()
         : targetVenue;
       onApplySetup({
         format: formatOverride ?? draftFormat,
@@ -256,6 +274,7 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
         venue: finalVenue,
         weather: summary.weather,
         sanPedroAreaMode: draftAreaMode,
+        vilamouraAreaMode: draftVilamouraArea,
       });
     }
   };
@@ -306,6 +325,29 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
     setDraftVenue(nextVenue);
     setSearchResults([]);
     await handleFetchWeather(nextVenue, FORTALEZA_OFFLINE_FALLBACK, true);
+  };
+
+  const handleVilamouraPreset = async () => {
+    const center = getVilamouraAreaCenter('charlie');
+    const nextVenue = {
+      ...VILAMOURA_2026_VENUE,
+      originLat: center.lat,
+      originLon: center.lon,
+    };
+    const nextFormat: CourseFormat = 'LA2';
+    const nextDuration: TargetRaceDuration = 35;
+    setDraftVilamouraArea('charlie');
+    setDraftVenue(nextVenue);
+    setDraftFormat(nextFormat);
+    setDraftDuration(nextDuration);
+    setSearchResults([]);
+    await handleFetchWeather(
+      nextVenue,
+      VILAMOURA_OFFLINE_FALLBACK,
+      true,
+      nextFormat,
+      nextDuration
+    );
   };
 
   const handleSelectSearchResult = async (res: GeocodingResult) => {
@@ -512,10 +554,20 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
                   type="button"
                   onClick={handleFortalezaPreset}
                   disabled={isFetchingWeather}
-                  className="sm:col-span-2 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-amber-400/15 hover:bg-amber-400/25 text-amber-300 border border-amber-400/50 transition-colors cursor-pointer disabled:opacity-60"
+                  className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-amber-400/15 hover:bg-amber-400/25 text-amber-300 border border-amber-400/50 transition-colors cursor-pointer disabled:opacity-60"
                 >
                   <Compass className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">Fortaleza, Brazil (2027 Worlds • Iracema)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleVilamouraPreset}
+                  disabled={isFetchingWeather}
+                  className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-pink-500/15 hover:bg-pink-500/25 text-pink-300 border border-pink-400/50 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <Compass className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Vilamoura, Portugal (2026 Youth Worlds)</span>
                 </button>
               </div>
 
@@ -605,6 +657,58 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
                   </div>
                 );
               })()}
+
+              {/* Vilamoura Charlie / Alpha / Bravo Selector */}
+              {isNearVilamoura(draftVenue.originLat, draftVenue.originLon) && (
+                <div className="p-2.5 rounded-xl bg-slate-900/65 border border-slate-800 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-slate-200">
+                      Vilamoura Racing Area
+                    </span>
+                    <span className="font-mono text-[10px] text-pink-300 uppercase">
+                      {getVilamouraAreaCenter(draftVilamouraArea).label}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'charlie', label: 'Charlie', sub: 'Default · West of marina' },
+                        { id: 'alpha', label: 'Alpha', sub: 'South of entrance' },
+                        { id: 'bravo', label: 'Bravo', sub: 'East of marina' },
+                      ] as const
+                    ).map((opt) => {
+                      const active = draftVilamouraArea === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            setDraftVilamouraArea(opt.id);
+                            const center = getVilamouraAreaCenter(opt.id);
+                            setDraftVenue((v) => ({
+                              ...v,
+                              originLat: center.lat,
+                              originLon: center.lon,
+                            }));
+                          }}
+                          className={`px-2 py-1.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-pink-500/20 border-pink-400/60 text-slate-100'
+                              : 'bg-[#060b14]/80 border-slate-800 text-slate-300 hover:border-slate-700 hover:bg-slate-800/60'
+                          }`}
+                        >
+                          <div className="font-mono text-[11px] font-bold leading-tight">
+                            {opt.label}
+                          </div>
+                          <div className="text-[9.5px] text-slate-400 mt-0.5 truncate">
+                            {opt.sub}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Location Search & Date/Hour Picker */}
@@ -950,6 +1054,15 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
                       originLat: FORTALEZA_IRACEMA_AREA.lat,
                       originLon: FORTALEZA_IRACEMA_AREA.lon,
                     }
+                  : isNearVilamoura(draftVenue.originLat, draftVenue.originLon)
+                  ? (() => {
+                      const center = getVilamouraAreaCenter(draftVilamouraArea);
+                      return {
+                        ...draftVenue,
+                        originLat: center.lat,
+                        originLon: center.lon,
+                      };
+                    })()
                   : draftVenue;
                 onApplySetup({
                   format: draftFormat,
@@ -959,6 +1072,7 @@ export const CourseWeatherDrawer: React.FC<CourseWeatherDrawerProps> = ({
                   venue: finalVenue,
                   weather: draftWeather,
                   sanPedroAreaMode: draftAreaMode,
+                  vilamouraAreaMode: draftVilamouraArea,
                 });
                 onClose();
               }}

@@ -17,8 +17,10 @@ import {
   FORTALEZA_IRACEMA_AREA,
   getCachedShorelinePolylines,
   getSanPedroAreaCenter,
+  getVilamouraAreaCenter,
   isNearFortaleza,
   isNearSanPedro,
+  isNearVilamoura,
   isPointInSanPedroSf2a,
   resolveSanPedroActiveArea,
   solveCourseWithShoreClearance,
@@ -60,6 +62,7 @@ import {
   ToggleSettings,
   TopBoatBadge,
   VenueConfig,
+  VilamouraAreaMode,
   WeatherConfig,
 } from './types/regatta';
 
@@ -75,6 +78,8 @@ export default function App() {
   const [weather, setWeather] = useState<WeatherConfig>(DEFAULT_WEATHER_CONFIG);
   const [sanPedroAreaMode, setSanPedroAreaMode] =
     useState<SanPedroAreaMode>('area2');
+  const [vilamouraAreaMode, setVilamouraAreaMode] =
+    useState<VilamouraAreaMode>('charlie');
   const [beatLengthOverride, setBeatLengthOverride] = useState<number | undefined>(
     undefined
   );
@@ -86,6 +91,8 @@ export default function App() {
     sanPedroAreaNumber: SanPedroActiveArea | null;
     inSf2ACircle: boolean;
     inIracemaCircle: boolean;
+    inVilamouraCircle: boolean;
+    vilamouraArea: VilamouraAreaMode | null;
     insideRacingAreaBox: boolean;
     shoreNudgedMeters: number;
     shoreChecking: boolean;
@@ -97,6 +104,8 @@ export default function App() {
     sanPedroAreaNumber: 2,
     inSf2ACircle: true,
     inIracemaCircle: false,
+    inVilamouraCircle: false,
+    vilamouraArea: null,
     insideRacingAreaBox: true,
     shoreNudgedMeters: 0,
     shoreChecking: true,
@@ -155,6 +164,11 @@ export default function App() {
     !isNearSanPedro(venue.originLat, venue.originLon) &&
     isNearFortaleza(venue.originLat, venue.originLon);
 
+  const activeInVilamoura =
+    !isNearSanPedro(venue.originLat, venue.originLon) &&
+    !activeInIracema &&
+    isNearVilamoura(venue.originLat, venue.originLon);
+
   const baseCourse = useMemo(
     () =>
       buildCourse({
@@ -170,6 +184,8 @@ export default function App() {
         sanPedroAreaNumber: activeSanPedroArea,
         constrainToSf2a: activeInSf2a,
         constrainToIracema: activeInIracema,
+        constrainToVilamoura: activeInVilamoura,
+        vilamouraArea: activeInVilamoura ? vilamouraAreaMode : null,
       }),
     [
       courseFormat,
@@ -184,6 +200,8 @@ export default function App() {
       activeSanPedroArea,
       activeInSf2a,
       activeInIracema,
+      activeInVilamoura,
+      vilamouraAreaMode,
     ]
   );
 
@@ -210,6 +228,8 @@ export default function App() {
       sanPedroAreaNumber: shoreMeta.sanPedroAreaNumber,
       inSf2ACircle: shoreMeta.inSf2ACircle,
       inIracemaCircle: shoreMeta.inIracemaCircle,
+      inVilamouraCircle: shoreMeta.inVilamouraCircle,
+      vilamouraArea: shoreMeta.vilamouraArea,
       insideRacingAreaBox: shoreMeta.insideRacingAreaBox,
       shoreNudgedMeters: shoreMeta.shoreNudgedMeters,
       shoreChecking: shoreMeta.shoreChecking,
@@ -607,6 +627,8 @@ export default function App() {
       designatedArea?: SanPedroActiveArea | null;
       constrainToSf2a?: boolean;
       constrainToIracema?: boolean;
+      vilamouraArea?: VilamouraAreaMode | null;
+      constrainToVilamoura?: boolean;
       formatUpgradedNote?: string | null;
     }) => {
       const reqId = ++placementReqRef.current;
@@ -648,6 +670,8 @@ export default function App() {
         designatedArea: params.designatedArea,
         constrainToSf2a: params.constrainToSf2a,
         constrainToIracema: params.constrainToIracema,
+        vilamouraArea: params.vilamouraArea,
+        constrainToVilamoura: params.constrainToVilamoura,
         checkMapWater: (lat, lon, ringRadiusM) =>
           mapSyncRef.current?.checkWaterAtLatLon(lat, lon, ringRadiusM) ?? null,
       });
@@ -672,6 +696,8 @@ export default function App() {
         sanPedroAreaNumber: solved.sanPedroAreaNumber,
         inSf2ACircle: solved.inSf2ACircle,
         inIracemaCircle: solved.inIracemaCircle,
+        inVilamouraCircle: solved.inVilamouraCircle,
+        vilamouraArea: solved.vilamouraArea,
         insideRacingAreaBox: solved.insideRacingAreaBox,
         shoreNudgedMeters: solved.nudgedMeters,
         shoreChecking: false,
@@ -709,7 +735,15 @@ export default function App() {
         }
         if (solved.nudgedMeters > 5) {
           parts.push(
-            solved.inIracemaCircle
+            solved.inVilamouraCircle
+              ? `Centered inside ${
+                  solved.vilamouraArea === 'alpha'
+                    ? 'Course Alpha'
+                    : solved.vilamouraArea === 'bravo'
+                    ? 'Course Bravo'
+                    : 'Course Charlie'
+                }`
+              : solved.inIracemaCircle
               ? `Centered inside Iracema Circle`
               : solved.inSanPedroRacingArea
               ? solved.inSf2ACircle
@@ -733,6 +767,8 @@ export default function App() {
                 : 'near shipping lane / TSS'
             })`
           );
+        } else if (solved.inVilamouraCircle) {
+          showShoreToast(`${parts.join(' & ')} · Vilamoura 2026 Youth Worlds`);
         } else if (solved.inIracemaCircle) {
           showShoreToast(`${parts.join(' & ')} · Iracema 2027 Worlds`);
         } else if (solved.inSanPedroRacingArea) {
@@ -763,6 +799,7 @@ export default function App() {
         params.showNudgeToast &&
         !solved.inSanPedroRacingArea &&
         !solved.inIracemaCircle &&
+        !solved.inVilamouraCircle &&
         solved.minShoreDistMeters != null &&
         solved.minShoreDistMeters <= 1000
       ) {
@@ -858,6 +895,7 @@ export default function App() {
       venue: VenueConfig;
       weather: WeatherConfig;
       sanPedroAreaMode: SanPedroAreaMode;
+      vilamouraAreaMode: VilamouraAreaMode;
     }) => {
       userModifiedWeatherRef.current = true;
       setBeatLengthOverride(undefined);
@@ -869,6 +907,10 @@ export default function App() {
       const nearFortaleza =
         !nearSanPedro &&
         isNearFortaleza(params.venue.originLat, params.venue.originLon);
+      const nearVilamoura =
+        !nearSanPedro &&
+        !nearFortaleza &&
+        isNearVilamoura(params.venue.originLat, params.venue.originLon);
       const designatedArea = nearSanPedro
         ? resolveSanPedroActiveArea({
             mode: params.sanPedroAreaMode,
@@ -890,6 +932,11 @@ export default function App() {
               originLat: FORTALEZA_IRACEMA_AREA.lat,
               originLon: FORTALEZA_IRACEMA_AREA.lon,
             }
+          : nearVilamoura
+          ? (() => {
+              const c = getVilamouraAreaCenter(params.vilamouraAreaMode);
+              return { ...params.venue, originLat: c.lat, originLon: c.lon };
+            })()
           : params.venue;
 
       const insideSf2a =
@@ -922,11 +969,14 @@ export default function App() {
         sanPedroAreaNumber: designatedArea,
         constrainToSf2a: insideSf2a,
         constrainToIracema: nearFortaleza,
+        constrainToVilamoura: nearVilamoura,
+        vilamouraArea: nearVilamoura ? params.vilamouraAreaMode : null,
       });
       const wind0 = getWindAt(SIM_START_TIME, params.weather);
       const fresh = createInitialPlayerState(wind0, nextCourse);
 
       setSanPedroAreaMode(params.sanPedroAreaMode);
+      setVilamouraAreaMode(params.vilamouraAreaMode);
       setCourseFormat(resolvedFormat);
       setAutoScaleToWind(params.autoScaleToWind);
       setTargetDurationMinutes(params.targetDurationMinutes);
@@ -939,6 +989,8 @@ export default function App() {
         sanPedroAreaNumber: designatedArea,
         inSf2ACircle: insideSf2a,
         inIracemaCircle: nearFortaleza,
+        inVilamouraCircle: nearVilamoura,
+        vilamouraArea: nearVilamoura ? params.vilamouraAreaMode : null,
         insideRacingAreaBox: true,
         shoreNudgedMeters: 0,
         shoreChecking: true,
@@ -971,6 +1023,8 @@ export default function App() {
         designatedArea,
         constrainToSf2a: insideSf2a,
         constrainToIracema: nearFortaleza,
+        vilamouraArea: nearVilamoura ? params.vilamouraAreaMode : null,
+        constrainToVilamoura: nearVilamoura,
         formatUpgradedNote,
       });
     },
@@ -1012,6 +1066,82 @@ export default function App() {
         resetRaceIfAdjusted: false,
         weatherSnapshot: weather,
         designatedArea: clickedArea,
+      });
+    },
+    [
+      autoScaleToWind,
+      courseFormat,
+      startBiasDeg,
+      targetDurationMinutes,
+      validateAndAdjustPlacement,
+      weather,
+    ]
+  );
+
+  const handleChangeVilamouraAreaMode = useCallback(
+    (nextMode: VilamouraAreaMode) => {
+      setVilamouraAreaMode(nextMode);
+      const center = getVilamouraAreaCenter(nextMode);
+      setBeatLengthOverride(undefined);
+
+      const nextCourse = buildCourse({
+        format: courseFormat,
+        axisDeg: weather.windDir,
+        startBiasDeg,
+        autoScaleToWind,
+        targetDurationMinutes,
+        windSpeedKts: weather.windSpeedKts,
+        originLat: center.lat,
+        originLon: center.lon,
+        constrainToVilamoura: true,
+        vilamouraArea: nextMode,
+      });
+      const wind0 = getWindAt(SIM_START_TIME, weather);
+      const fresh = createInitialPlayerState(wind0, nextCourse);
+
+      setVenue((prev) => ({
+        ...prev,
+        originLat: center.lat,
+        originLon: center.lon,
+      }));
+      setShoreMeta((prev) => ({
+        ...prev,
+        inSanPedroRacingArea: false,
+        sanPedroAreaNumber: null,
+        inSf2ACircle: false,
+        inIracemaCircle: false,
+        inVilamouraCircle: true,
+        vilamouraArea: nextMode,
+        insideRacingAreaBox: true,
+        shoreNudgedMeters: 0,
+        shoreChecking: true,
+      }));
+      historyRef.current.clear();
+      historyRef.current.set(0, fresh);
+      raceTimeRef.current = SIM_START_TIME;
+      playerRef.current = fresh;
+      setRaceTime(SIM_START_TIME);
+      setPlayer(fresh);
+      setSelectedBoatId(null);
+      setFollowedBoatId('player');
+      setToggles((prev) => ({ ...prev, followMyBoat: true }));
+      setIsPlaying(true);
+      setCameraResetSignal((n) => n + 1);
+
+      void validateAndAdjustPlacement({
+        format: courseFormat,
+        autoScaleToWind,
+        targetDurationMinutes,
+        startBiasDeg,
+        windSpeedKts: weather.windSpeedKts,
+        axisDeg: weather.windDir,
+        originLat: center.lat,
+        originLon: center.lon,
+        showNudgeToast: true,
+        resetRaceIfAdjusted: true,
+        weatherSnapshot: weather,
+        vilamouraArea: nextMode,
+        constrainToVilamoura: true,
       });
     },
     [
@@ -1128,6 +1258,10 @@ export default function App() {
       const nearSanPedro = isNearSanPedro(venue.originLat, venue.originLon);
       const nearFortaleza =
         !nearSanPedro && isNearFortaleza(venue.originLat, venue.originLon);
+      const nearVilamoura =
+        !nearSanPedro &&
+        !nearFortaleza &&
+        isNearVilamoura(venue.originLat, venue.originLon);
       let nextLat = venue.originLat;
       let nextLon = venue.originLon;
       let designatedArea: SanPedroActiveArea | null =
@@ -1160,6 +1294,17 @@ export default function App() {
       } else if (nearFortaleza) {
         nextLat = FORTALEZA_IRACEMA_AREA.lat;
         nextLon = FORTALEZA_IRACEMA_AREA.lon;
+        if (nextLat !== venue.originLat || nextLon !== venue.originLon) {
+          setVenue((prev) => ({
+            ...prev,
+            originLat: nextLat,
+            originLon: nextLon,
+          }));
+        }
+      } else if (nearVilamoura) {
+        const c = getVilamouraAreaCenter(vilamouraAreaMode);
+        nextLat = c.lat;
+        nextLon = c.lon;
         if (nextLat !== venue.originLat || nextLon !== venue.originLon) {
           setVenue((prev) => ({
             ...prev,
@@ -1202,6 +1347,8 @@ export default function App() {
         sanPedroAreaNumber: designatedArea,
         constrainToSf2a: insideSf2a,
         constrainToIracema: nearFortaleza,
+        constrainToVilamoura: nearVilamoura,
+        vilamouraArea: nearVilamoura ? vilamouraAreaMode : null,
       });
       const wind0 = getWindAt(SIM_START_TIME, weather);
       const fresh = createInitialPlayerState(wind0, nextCourse);
@@ -1214,6 +1361,8 @@ export default function App() {
         sanPedroAreaNumber: designatedArea,
         inSf2ACircle: insideSf2a,
         inIracemaCircle: nearFortaleza,
+        inVilamouraCircle: nearVilamoura,
+        vilamouraArea: nearVilamoura ? vilamouraAreaMode : null,
         insideRacingAreaBox: true,
         shoreNudgedMeters: 0,
         shoreChecking: true,
@@ -1245,12 +1394,15 @@ export default function App() {
         designatedArea,
         constrainToSf2a: insideSf2a,
         constrainToIracema: nearFortaleza,
+        vilamouraArea: nearVilamoura ? vilamouraAreaMode : null,
+        constrainToVilamoura: nearVilamoura,
         formatUpgradedNote,
       });
     },
     [
       courseFormat,
       sanPedroAreaMode,
+      vilamouraAreaMode,
       shoreMeta.sanPedroAreaNumber,
       startBiasDeg,
       targetDurationMinutes,
@@ -1517,6 +1669,9 @@ export default function App() {
           isSanPedroVenue={isNearSanPedro(venue.originLat, venue.originLon)}
           sanPedroAreaMode={sanPedroAreaMode}
           onChangeSanPedroAreaMode={handleChangeSanPedroAreaMode}
+          isVilamouraVenue={isNearVilamoura(venue.originLat, venue.originLon)}
+          vilamouraAreaMode={vilamouraAreaMode}
+          onChangeVilamouraAreaMode={handleChangeVilamouraAreaMode}
           onRetryStart={handleRetryStart}
           onDropBesideLeader={handleDropBesideLeader}
         />
@@ -1674,6 +1829,7 @@ export default function App() {
         venue={venue}
         weather={weather}
         sanPedroAreaMode={sanPedroAreaMode}
+        vilamouraAreaMode={vilamouraAreaMode}
         onApplySetup={handleApplySetup}
         onEnterPlaceOnWater={() => setPlaceOnWaterMode(true)}
       />

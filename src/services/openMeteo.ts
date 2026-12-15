@@ -199,6 +199,30 @@ export const FORTALEZA_OFFLINE_FALLBACK: WeatherConfig = {
   currentSource: 'tidal-fallback',
 };
 
+export const VILAMOURA_2026_VENUE: VenueConfig = {
+  name: 'Vilamoura, Portugal (2026 Youth Worlds)',
+  originLat: 37.057,
+  originLon: -8.14,
+  date: '2026-12-14',
+  hour: 13,
+  minute: 0,
+};
+
+export const VILAMOURA_OFFLINE_FALLBACK: WeatherConfig = {
+  windDir: 285,
+  windSpeedKts: 12.0,
+  gustsKts: 15.0,
+  oscillationDeg: 7.0,
+  currentSpeedKts: 0.35,
+  currentDirDeg: 105,
+  waveHeightM: 0.7,
+  raceStartHourFloat: 13.0,
+  hourlyMarine: synthesizeCoastalTidalSamples(37.057, -8.14, '2026-12-14'),
+  tideHeightM: 1.95,
+  tideState: 'RISING',
+  currentSource: 'tidal-fallback',
+};
+
 export interface ConditionPreset {
   id: string;
   label: string;

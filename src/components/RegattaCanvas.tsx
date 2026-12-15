@@ -15,6 +15,7 @@ import {
   ShippingZoneGeo,
   ToggleSettings,
   TopBoatBadge,
+  VilamouraAreaMode,
   WeatherConfig,
   WindState,
 } from '../types/regatta';
@@ -40,9 +41,11 @@ import {
   FORTALEZA_IRACEMA_AREA,
   isNearFortaleza,
   isNearSanPedro,
+  isNearVilamoura,
   isPointInGeoPolygon,
   SAN_PEDRO_RACING_AREA_1,
   SAN_PEDRO_RACING_AREA_2,
+  VILAMOURA_RACING_AREAS,
 } from '../services/shoreline';
 import { RegattaMapHandle } from './RegattaMapLayer';
 
@@ -733,6 +736,7 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
         s.originLon,
         s.course.sanPedroAreaNumber ?? null,
         Boolean(s.course.inSf2ACircle),
+        s.course.vilamouraArea ?? null,
         minWX,
         maxWX,
         minWY,
@@ -1198,6 +1202,7 @@ function drawRacingAreaBox(
   originLon: number,
   activeAreaNum: SanPedroActiveArea | null,
   inSf2ACircle: boolean,
+  activeVilamouraArea: VilamouraAreaMode | null,
   minWX: number,
   maxWX: number,
   minWY: number,
@@ -1205,6 +1210,62 @@ function drawRacingAreaBox(
   proj: Projector3D,
   zoom: number
 ) {
+  if (isNearVilamoura(originLat, originLon)) {
+    const activeKey: VilamouraAreaMode = activeVilamouraArea ?? 'charlie';
+    for (const key of ['bravo', 'alpha', 'charlie'] as const) {
+      const circle = VILAMOURA_RACING_AREAS[key];
+      const isActive = key === activeKey;
+      const cPos = latLonToMeters(circle.lat, circle.lon, originLat, originLon);
+      if (
+        cPos.x + circle.radiusM < minWX ||
+        cPos.x - circle.radiusM > maxWX ||
+        cPos.y + circle.radiusM < minWY ||
+        cPos.y - circle.radiusM > maxWY
+      ) {
+        continue;
+      }
+      const centerPt = proj.toScreen(cPos.x, cPos.y, 0);
+      const rPx = circle.radiusM * zoom;
+      if (rPx < 8) continue;
+
+      ctx.save();
+      ctx.setLineDash(isActive ? [9, 6] : [5, 6]);
+      ctx.lineWidth = isActive ? 1.9 : 1.1;
+      ctx.strokeStyle = isActive
+        ? 'rgba(244, 114, 182, 0.85)'
+        : 'rgba(248, 113, 113, 0.35)';
+      if (traceProjectedCircle(ctx, proj, cPos.x, cPos.y, circle.radiusM, 56)) {
+        if (isActive) {
+          ctx.fillStyle = 'rgba(236, 72, 153, 0.055)';
+          ctx.fill();
+        }
+        ctx.stroke();
+      }
+
+      if (zoom >= 0.03 && centerPt.visible) {
+        if (isActive) {
+          const topPt = proj.toScreen(cPos.x, cPos.y + circle.radiusM, 0);
+          drawZoneBadge(
+            ctx,
+            topPt.visible ? topPt.x : centerPt.x,
+            (topPt.visible ? topPt.y : centerPt.y - rPx) + 14,
+            circle.label.toUpperCase(),
+            'red'
+          );
+        } else if (zoom >= 0.035) {
+          ctx.setLineDash([]);
+          ctx.font = '600 10px "JetBrains Mono", monospace';
+          ctx.fillStyle = 'rgba(254, 202, 202, 0.58)';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(circle.label, centerPt.x, centerPt.y);
+        }
+      }
+      ctx.restore();
+    }
+    return;
+  }
+
   if (isNearFortaleza(originLat, originLon)) {
     const circles = [
       { ...FORTALEZA_GREAT_REEF_AREA, isActive: false },
@@ -2267,7 +2328,12 @@ function drawCourseMarksAndDriftCircles(
       // Elliptical top cap
       ctx.beginPath();
       ctx.ellipse(basePt.x, topY, rx, ry, 0, 0, Math.PI * 2);
-      ctx.fillStyle = color === '#38bdf8' ? '#7dd3fc' : '#fef08a';
+      ctx.fillStyle =
+        color === '#ec4899'
+          ? '#f9a8d4'
+          : color === '#38bdf8'
+          ? '#7dd3fc'
+          : '#fef08a';
       ctx.fill();
       ctx.lineWidth = 1.0;
       ctx.strokeStyle = '#060b14';
@@ -2325,13 +2391,19 @@ function drawCourseMarksAndDriftCircles(
     drawBuoy(course.gateRight.x, course.gateRight.y, 'GATE R', '#facc15');
   }
 
-  // Finish buoys
+  // Finish buoys (Robotic Pink mark for Vilamoura 2026 Youth Worlds SI Addendum 7)
+  const finishColor = course.inVilamouraCircle ? '#ec4899' : '#38bdf8';
   const finishAIsM1 =
     Math.hypot(course.finishA.x - course.mark1.x, course.finishA.y - course.mark1.y) < 1;
   if (!finishAIsM1) {
-    drawBuoy(course.finishA.x, course.finishA.y, 'FIN A', '#38bdf8');
+    drawBuoy(course.finishA.x, course.finishA.y, 'FIN A', finishColor);
   }
-  drawBuoy(course.finishB.x, course.finishB.y, 'FIN PIN', '#38bdf8');
+  drawBuoy(
+    course.finishB.x,
+    course.finishB.y,
+    course.inVilamouraCircle ? 'FIN PINK' : 'FIN PIN',
+    finishColor
+  );
 
   // RC Boat (with yellow drift circle)
   drawDriftCircle(course.rcBoat.x, course.rcBoat.y);

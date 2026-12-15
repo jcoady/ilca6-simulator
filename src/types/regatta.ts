@@ -14,10 +14,12 @@ export type CourseFormat =
   | 'O2'
   | 'T2';
 
-export type TargetRaceDuration = 15 | 30 | 48;
+export type TargetRaceDuration = 15 | 30 | 35 | 48;
 
 export type SanPedroAreaMode = 'area2' | 'area1' | 'auto';
 export type SanPedroActiveArea = 1 | 2;
+
+export type VilamouraAreaMode = 'charlie' | 'alpha' | 'bravo';
 
 export type PlaybackSpeed = 1 | 2 | 5 | 10;
 
@@ -140,6 +142,8 @@ export interface CourseConfig {
   sanPedroAreaNumber?: SanPedroActiveArea | null;
   inSf2ACircle?: boolean;
   inIracemaCircle?: boolean;
+  inVilamouraCircle?: boolean;
+  vilamouraArea?: VilamouraAreaMode | null;
   insideRacingAreaBox?: boolean;
   shoreNudgedMeters?: number;
   shoreChecking?: boolean;
