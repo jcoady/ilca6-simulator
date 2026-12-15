@@ -7,6 +7,7 @@ import {
   Point2D,
   SanPedroActiveArea,
   TargetRaceDuration,
+  VilamouraAreaMode,
   WindState,
 } from '../types/regatta';
 import {
@@ -36,6 +37,8 @@ export interface BuildCourseOptions {
   sanPedroAreaNumber?: SanPedroActiveArea | null;
   constrainToSf2a?: boolean;
   constrainToIracema?: boolean;
+  constrainToVilamoura?: boolean;
+  vilamouraArea?: VilamouraAreaMode | null;
 }
 
 const FORMAT_DISTANCE_PROFILE: Record<
@@ -162,6 +165,23 @@ const IRACEMA_CENTER_LAT = -3.701417;
 const IRACEMA_CENTER_LON = -38.528033;
 const IRACEMA_MAX_COURSE_RADIUS_M = 975;
 
+const VILAMOURA_MAX_COURSE_RADIUS_M = 825;
+const VILAMOURA_CENTERS: { lat: number; lon: number; id: VilamouraAreaMode }[] = [
+  { id: 'charlie', lat: 37.057, lon: -8.14 },
+  { id: 'alpha', lat: 37.055, lon: -8.12 },
+  { id: 'bravo', lat: 37.052, lon: -8.096 },
+];
+
+function detectNearVilamouraCenter(lat?: number, lon?: number): VilamouraAreaMode | null {
+  if (typeof lat !== 'number' || typeof lon !== 'number') return null;
+  for (const c of VILAMOURA_CENTERS) {
+    const dy = (lat - c.lat) * 111111;
+    const dx = (lon - c.lon) * 111111 * Math.cos((c.lat * Math.PI) / 180);
+    if (Math.hypot(dx, dy) <= 1800) return c.id;
+  }
+  return null;
+}
+
 function isNearSf2aCenter(lat?: number, lon?: number): boolean {
   if (typeof lat !== 'number' || typeof lon !== 'number') return false;
   const dy = (lat - SF2A_CENTER_LAT) * 111111;
@@ -281,10 +301,20 @@ export function buildCourse(options: BuildCourseOptions = {}): CourseConfig {
   const inIracema =
     !inSf2a &&
     (options.constrainToIracema ?? isNearIracemaCenter(options.originLat, options.originLon));
+  const detectedVilamoura = detectNearVilamouraCenter(options.originLat, options.originLon);
+  const inVilamoura =
+    !inSf2a &&
+    !inIracema &&
+    (options.constrainToVilamoura ?? detectedVilamoura !== null);
+  const resolvedVilamouraArea: VilamouraAreaMode | null = inVilamoura
+    ? options.vilamouraArea ?? detectedVilamoura ?? 'charlie'
+    : null;
   const maxCircleRadiusM = inSf2a
     ? SF2A_MAX_COURSE_RADIUS_M
     : inIracema
     ? IRACEMA_MAX_COURSE_RADIUS_M
+    : inVilamoura
+    ? VILAMOURA_MAX_COURSE_RADIUS_M
     : null;
 
   const lineLength = format === 'LA28_SPRINT' ? 85 : 190;
@@ -682,6 +712,9 @@ export function buildCourse(options: BuildCourseOptions = {}): CourseConfig {
     originLat: options.originLat,
     originLon: options.originLon,
     sanPedroAreaNumber: options.sanPedroAreaNumber ?? null,
+    inIracemaCircle: inIracema,
+    inVilamouraCircle: inVilamoura,
+    vilamouraArea: resolvedVilamouraArea,
   };
 }
 

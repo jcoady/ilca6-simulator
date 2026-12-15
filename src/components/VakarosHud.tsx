@@ -19,6 +19,7 @@ import {
   HudTelemetry,
   RaceLeg,
   SanPedroAreaMode,
+  VilamouraAreaMode,
 } from '../types/regatta';
 
 interface VakarosHudProps {
@@ -28,6 +29,9 @@ interface VakarosHudProps {
   isSanPedroVenue?: boolean;
   sanPedroAreaMode?: SanPedroAreaMode;
   onChangeSanPedroAreaMode?: (mode: SanPedroAreaMode) => void;
+  isVilamouraVenue?: boolean;
+  vilamouraAreaMode?: VilamouraAreaMode;
+  onChangeVilamouraAreaMode?: (mode: VilamouraAreaMode) => void;
   onRetryStart: () => void;
   onDropBesideLeader: () => void;
 }
@@ -53,6 +57,9 @@ export const VakarosHud: React.FC<VakarosHudProps> = ({
   isSanPedroVenue = false,
   sanPedroAreaMode = 'area2',
   onChangeSanPedroAreaMode,
+  isVilamouraVenue = false,
+  vilamouraAreaMode = 'charlie',
+  onChangeVilamouraAreaMode,
   onRetryStart,
   onDropBesideLeader,
 }) => {
@@ -129,12 +136,13 @@ export const VakarosHud: React.FC<VakarosHudProps> = ({
           <div className="flex items-center gap-2 font-mono text-xs font-bold tracking-wide">
             <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
             <span>
-              {!isPreStart && course.format === 'LA28_SPRINT'
+              {!isPreStart && (course.format === 'LA28_SPRINT' || course.inVilamouraCircle)
                 ? 'OCS — DIP BELOW LINE TO CLEAR'
                 : 'OCS — OVER LINE'}
             </span>
           </div>
-          {(isPreStart || course.format !== 'LA28_SPRINT') && (
+          {(isPreStart ||
+            (course.format !== 'LA28_SPRINT' && !course.inVilamouraCircle)) && (
             <span className="text-[11px] font-medium text-rose-300 shrink-0">
               {isPreStart ? 'Bear away' : 'Dip back'}
             </span>
@@ -445,6 +453,45 @@ export const VakarosHud: React.FC<VakarosHudProps> = ({
                 </div>
               )}
 
+            {(isVilamouraVenue || course.inVilamouraCircle) &&
+              onChangeVilamouraAreaMode && (
+                <div className="pt-1 border-t border-slate-800/70 flex items-center justify-between gap-2">
+                  <span className="text-slate-400 font-medium shrink-0">
+                    Vilamoura Area
+                  </span>
+                  <div
+                    role="group"
+                    aria-label="Vilamoura racing area selector"
+                    className="flex items-center gap-0.5 p-0.5 rounded-md bg-slate-900/90 border border-slate-700/70"
+                  >
+                    {(
+                      [
+                        { id: 'charlie', label: 'Charlie' },
+                        { id: 'alpha', label: 'Alpha' },
+                        { id: 'bravo', label: 'Bravo' },
+                      ] as const
+                    ).map((opt) => {
+                      const active = vilamouraAreaMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => onChangeVilamouraAreaMode(opt.id)}
+                          aria-pressed={active}
+                          className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-pink-500/25 text-pink-200 border border-pink-400/50'
+                              : 'text-slate-400 border border-transparent hover:text-slate-200'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
             <div className="flex items-start justify-between gap-2">
               <span className="text-slate-400 font-medium shrink-0">Clearance</span>
               {course.shoreChecking ? (
@@ -500,6 +547,44 @@ export const VakarosHud: React.FC<VakarosHudProps> = ({
                           : !shoreOk
                           ? 'Too Close to Shore/Breakwater (< 40m)'
                           : `Outside Racing Area ${areaNum} Bounds`}
+                      </div>
+                      <div className="font-mono tabular-nums text-[10px] text-slate-400 mt-0.5">
+                        {shoreLabel}
+                      </div>
+                    </div>
+                  );
+                }
+
+                if (course.inVilamouraCircle) {
+                  const areaLabel =
+                    course.vilamouraArea === 'alpha'
+                      ? 'Course Alpha'
+                      : course.vilamouraArea === 'bravo'
+                      ? 'Course Bravo'
+                      : 'Course Charlie';
+                  const shoreOk =
+                    course.minShoreDistMeters == null ||
+                    course.minShoreDistMeters >= 40;
+                  const shoreLabel =
+                    course.minShoreDistMeters != null
+                      ? `Min shore/breakwater: ${Math.round(
+                          course.minShoreDistMeters
+                        )} m`
+                      : 'Shore/breakwater check ready';
+                  const tip = `2026 Youth Worlds · ${areaLabel} (850m) · ${shoreLabel} · ARMS Dip-to-Clear OCS`;
+                  return (
+                    <div title={tip} className="text-right leading-tight">
+                      <div className="font-mono tabular-nums text-[10px] font-semibold text-pink-300">
+                        In {areaLabel} ✓ (Youth Worlds)
+                      </div>
+                      <div
+                        className={`font-mono tabular-nums text-[10px] font-semibold mt-0.5 ${
+                          shoreOk ? 'text-emerald-400' : 'text-amber-400'
+                        }`}
+                      >
+                        {shoreOk
+                          ? 'Shore Override (≥ 40m) ✓'
+                          : 'Too Close to Shore/Breakwater (< 40m)'}
                       </div>
                       <div className="font-mono tabular-nums text-[10px] text-slate-400 mt-0.5">
                         {shoreLabel}

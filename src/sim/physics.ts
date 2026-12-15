@@ -323,7 +323,7 @@ export function stepPlayerBoat(
   } else {
     if (leg === 0) {
       const betweenForClear =
-        course.format === 'LA28_SPRINT'
+        course.format === 'LA28_SPRINT' || course.inVilamouraCircle
           ? nextProj.alongFrac >= -0.02 && nextProj.alongFrac <= 1.02
           : nextProj.alongFrac >= -0.06 && nextProj.alongFrac <= 1.06;
 
