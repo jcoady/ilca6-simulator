@@ -103,17 +103,17 @@ const COURSE_FORMAT_OPTIONS: {
   {
     id: 'I2',
     name: 'I2 Inner Trapezoid',
-    subtitle: '25 boats · Mark 1 → Reach Mark 2 → Gate → Reach Finish',
+    subtitle: '25 boats · 2 laps · M1 → Gate 4 → M1 → M2 → 3p → Finish',
   },
   {
     id: 'I3',
     name: 'I3 Inner Trapezoid (3 Laps)',
-    subtitle: '25 boats · 3 loops · Mark 1 → Mark 2 → Gate → Finish',
+    subtitle: '25 boats · 3 laps · 2 inner loops → M1 → M2 → 3p → Finish',
   },
   {
     id: 'O2',
     name: 'O2 Outer Trapezoid',
-    subtitle: '25 boats · Outer loop beat/run → Reach Finish',
+    subtitle: '25 boats · 2 laps · M1 → M2 → Gate 3 → M2 → 3p → Finish',
   },
   {
     id: 'T2',

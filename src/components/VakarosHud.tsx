@@ -65,6 +65,7 @@ export const VakarosHud: React.FC<VakarosHudProps> = ({
 }) => {
   const [courseOpen, setCourseOpen] = useState<boolean>(true);
   const isPreStart = telemetry.raceTime < 0;
+  const isFinished = telemetry.leg > course.steps.length;
   const shiftSign = telemetry.windShift >= 0.5 ? '+' : telemetry.windShift <= -0.5 ? '-' : '';
   const shiftSide =
     Math.abs(telemetry.windShift) < 0.5
@@ -126,6 +127,24 @@ export const VakarosHud: React.FC<VakarosHudProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Finished Rank Banner */}
+      {isFinished && (
+        <div
+          role="status"
+          className="px-4 py-2 bg-emerald-950/90 border-b border-emerald-500/50 flex items-center justify-between gap-2 text-emerald-200"
+        >
+          <div className="flex items-center gap-2 font-mono text-xs font-bold tracking-wide">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>
+              FINISHED • Rank #{telemetry.rank} / {telemetry.totalBoats}
+            </span>
+          </div>
+          <span className="text-[10px] font-medium text-emerald-300/90 shrink-0">
+            Free sail
+          </span>
+        </div>
+      )}
 
       {/* OCS Alert Banner */}
       {telemetry.isOcs && (

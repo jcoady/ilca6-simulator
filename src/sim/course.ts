@@ -87,25 +87,25 @@ const FORMAT_DISTANCE_PROFILE: Record<
     fixedTimeSec: 60,
   },
   I2: {
-    upFactor: 1.0,
-    downFactor: 0.7,
+    upFactor: 1.93,
+    downFactor: 1.61,
     reachFactor: 0.62,
     fixedDistM: 116,
-    fixedTimeSec: 38,
+    fixedTimeSec: 56,
   },
   I3: {
-    upFactor: 2.88,
-    downFactor: 2.1,
-    reachFactor: 1.85,
-    fixedDistM: 120,
-    fixedTimeSec: 75,
+    upFactor: 2.86,
+    downFactor: 2.54,
+    reachFactor: 0.62,
+    fixedDistM: 116,
+    fixedTimeSec: 72,
   },
   O2: {
-    upFactor: 1.75,
-    downFactor: 1.5,
-    reachFactor: 0.7,
+    upFactor: 1.68,
+    downFactor: 1.36,
+    reachFactor: 0.69,
     fixedDistM: 128,
-    fixedTimeSec: 52,
+    fixedTimeSec: 58,
   },
   T2: {
     upFactor: 1.95,
@@ -220,10 +220,10 @@ function calculateBeatLengthWithExtraLap(
 
   const effReachMps = Math.max(1.1, getIlca6PolarSpeed(95, tws) * KTS_TO_MPS * 0.95);
   const base = FORMAT_DISTANCE_PROFILE[format];
-  const extraUp = 0.98;
-  const extraDown = format === 'T2' ? 0.5 : 0.95;
-  const extraReach =
-    format === 'O2' ? 0.68 : format === 'T2' ? 0.68 : format === 'I3' ? 0.6 : 0;
+  const extraUp = format === 'O2' ? 0.68 : 0.93;
+  const extraDown =
+    format === 'T2' ? 0.5 : format === 'O2' ? 0.68 : 0.93;
+  const extraReach = format === 'T2' ? 0.68 : 0;
 
   const targetSec = targetDurationMinutes * 60;
   const fixedSec = base.fixedDistM / effReachMps + base.fixedTimeSec + 18;
@@ -338,6 +338,8 @@ export function buildCourse(options: BuildCourseOptions = {}): CourseConfig {
     let wing: Point2D | null = null;
     let gateL: Point2D | null = null;
     let gateR: Point2D | null = null;
+    let innerGateL: Point2D | null = null;
+    let innerGateR: Point2D | null = null;
     let finA: Point2D;
     let finB: Point2D;
     let fDir: FinishDirection;
@@ -358,11 +360,19 @@ export function buildCourse(options: BuildCourseOptions = {}): CourseConfig {
       fDir = 'DOWNWIND';
     } else if (format === 'I2' || format === 'I3' || format === 'O2') {
       const isOuter = format === 'O2';
-      const m2X = -Math.round(curBeat * (isOuter ? 0.66 : 0.56) * reachScale);
-      const m2Y = Math.round(curBeat * (isOuter ? 0.78 : 0.74));
+      // Mark 2 placed to port (left) of Mark 1 at ~65°-68° interior reach angle (~112°-115° off TWD)
+      const m2X = -Math.round(curBeat * (isOuter ? 0.64 : 0.56) * reachScale);
+      const m2Y = Math.round(curBeat * 0.74);
       m2 = { x: m2X, y: m2Y };
+      // Outer Gate 3s/3p directly downwind of Mark 2, parallel to the inner beat
       gateL = { x: m2X - 32, y: 55 };
       gateR = { x: m2X + 32, y: 55 };
+      // Inner Gate 4s/4p directly downwind of Mark 1 (used by Inner Trapezoid I2 / I3)
+      if (!isOuter) {
+        innerGateL = { x: -32, y: 55 };
+        innerGateR = { x: 32, y: 55 };
+      }
+      // Finish line on the final reach down from 3p
       const finX = m2X + Math.round((isOuter ? 128 : 116) * Math.max(0.82, reachScale));
       finA = { x: finX, y: 24 };
       finB = { x: finX, y: -24 };
@@ -400,6 +410,8 @@ export function buildCourse(options: BuildCourseOptions = {}): CourseConfig {
     if (wing) rawMarks.push(wing);
     if (gateL) rawMarks.push(gateL);
     if (gateR) rawMarks.push(gateR);
+    if (innerGateL) rawMarks.push(innerGateL);
+    if (innerGateR) rawMarks.push(innerGateR);
 
     let bMinX = Infinity;
     let bMaxX = -Infinity;
@@ -446,6 +458,8 @@ export function buildCourse(options: BuildCourseOptions = {}): CourseConfig {
       wing,
       gateL,
       gateR,
+      innerGateL,
+      innerGateR,
       finA,
       finB,
       fDir,
@@ -525,6 +539,8 @@ export function buildCourse(options: BuildCourseOptions = {}): CourseConfig {
     wing: wingLocal,
     gateL: gateLeftLocal,
     gateR: gateRightLocal,
+    innerGateL: innerGateLeftLocal,
+    innerGateR: innerGateRightLocal,
     finA: finishALocal,
     finB: finishBLocal,
     fDir: finishDir,
@@ -542,6 +558,8 @@ export function buildCourse(options: BuildCourseOptions = {}): CourseConfig {
   const wingMark = wingLocal ? toW(wingLocal) : null;
   const gateLeft = gateLeftLocal ? toW(gateLeftLocal) : null;
   const gateRight = gateRightLocal ? toW(gateRightLocal) : null;
+  const innerGateLeft = innerGateLeftLocal ? toW(innerGateLeftLocal) : null;
+  const innerGateRight = innerGateRightLocal ? toW(innerGateRightLocal) : null;
   const finishA = finishALocal === mark1Local ? mark1 : toW(finishALocal);
   const finishB = toW(finishBLocal);
 
@@ -580,63 +598,74 @@ export function buildCourse(options: BuildCourseOptions = {}): CourseConfig {
         });
       }
     }
-  } else if (format === 'I2' || format === 'I3' || format === 'O2') {
-    if (format === 'I3') {
-      const laps = 3 + (extraLap ? 1 : 0);
-      for (let lap = 1; lap <= laps; lap++) {
-        steps.push(
-          { kind: 'UPWIND_MARK', label: `Beat ${lap} · Mark 1`, target: mark1 },
-          { kind: 'REACH_MARK', label: `Reach ${lap} · Mark 2`, target: mark2! },
-          {
-            kind: 'GATE',
-            label: `Run ${lap} · Gate`,
-            gateLeft: gateLeft!,
-            gateRight: gateRight!,
-          }
-        );
-      }
-      steps.push({
-        kind: 'FINISH_LINE',
-        label: 'Reach Finish',
-        finishA,
-        finishB,
-        finishDir,
-      });
-    } else {
+  } else if (format === 'I2' || format === 'I3') {
+    // Authentic World Sailing / ILCA Inner Trapezoid:
+    // I2: Start → M1 (port) → Gate 4s/4p → M1 (port) → M2 (port) → Gate 3s/3p (round 3p to port) → Finish
+    // I3: Adds an extra inner beat/run lap through Gate 4s/4p before the outer reach/run to Finish.
+    const innerLaps = (format === 'I3' ? 3 : 2) + (extraLap ? 1 : 0);
+    for (let lap = 1; lap < innerLaps; lap++) {
       steps.push(
-        { kind: 'UPWIND_MARK', label: 'Beat 1 · Mark 1', target: mark1 },
-        { kind: 'REACH_MARK', label: 'Reach 1 · Mark 2', target: mark2! },
-        { kind: 'GATE', label: 'Run 1 · Gate', gateLeft: gateLeft!, gateRight: gateRight! }
-      );
-      if (format === 'O2') {
-        if (extraLap) {
-          steps.push(
-            { kind: 'UPWIND_MARK', label: 'Outer Beat 2 · Mark 2', target: mark2! },
-            { kind: 'GATE', label: 'Outer Run 2 · Gate', gateLeft: gateLeft!, gateRight: gateRight! }
-          );
+        { kind: 'UPWIND_MARK', label: `Lap ${lap} • Beat → M1`, target: mark1 },
+        {
+          kind: 'GATE',
+          label: `Lap ${lap} • Run → Gate 4`,
+          gateLeft: innerGateLeft!,
+          gateRight: innerGateRight!,
         }
-        steps.push(
-          {
-            kind: 'UPWIND_MARK',
-            label: extraLap ? 'Outer Beat 3 · Mark 2' : 'Outer Beat · Mark 2',
-            target: mark2!,
-          },
-          {
-            kind: 'GATE',
-            label: extraLap ? 'Outer Run 3 · Gate' : 'Outer Run · Gate',
-            gateLeft: gateLeft!,
-            gateRight: gateRight!,
-          }
-        );
-      }
-      steps.push({
+      );
+    }
+    steps.push(
+      { kind: 'UPWIND_MARK', label: `Lap ${innerLaps} • Beat → M1`, target: mark1 },
+      { kind: 'REACH_MARK', label: `Lap ${innerLaps} • Reach → M2`, target: mark2! },
+      {
+        kind: 'GATE',
+        label: `Lap ${innerLaps} • Run → Gate 3`,
+        gateLeft: gateLeft!,
+        gateRight: gateRight!,
+        requiredGateMark: 'R',
+      },
+      {
         kind: 'FINISH_LINE',
-        label: 'Reach Finish',
+        label: 'Final Reach → Finish',
         finishA,
         finishB,
         finishDir,
-      });
+      }
+    );
+  } else if (format === 'O2') {
+    // Authentic World Sailing / ILCA Outer Trapezoid:
+    // O2: Start → M1 (port) → M2 (port) → Gate 3s/3p → M2 (port) → Gate 3s/3p (round 3p to port) → Finish
+    const outerLaps = 2 + (extraLap ? 1 : 0);
+    steps.push(
+      { kind: 'UPWIND_MARK', label: 'Lap 1 • Beat → M1', target: mark1 },
+      { kind: 'REACH_MARK', label: 'Lap 1 • Reach → M2', target: mark2! },
+      {
+        kind: 'GATE',
+        label: 'Lap 1 • Run → Gate 3',
+        gateLeft: gateLeft!,
+        gateRight: gateRight!,
+      }
+    );
+    for (let lap = 2; lap <= outerLaps; lap++) {
+      const isFinalOuter = lap === outerLaps;
+      steps.push(
+        { kind: 'UPWIND_MARK', label: `Lap ${lap} • Beat → M2`, target: mark2! },
+        {
+          kind: 'GATE',
+          label: `Lap ${lap} • Run → Gate 3`,
+          gateLeft: gateLeft!,
+          gateRight: gateRight!,
+          ...(isFinalOuter ? { requiredGateMark: 'R' as const } : {}),
+        }
+      );
     }
+    steps.push({
+      kind: 'FINISH_LINE',
+      label: 'Final Reach → Finish',
+      finishA,
+      finishB,
+      finishDir,
+    });
   } else if (format === 'T2') {
     const laps = 2 + (extraLap ? 1 : 0);
     for (let lap = 1; lap < laps; lap++) {
@@ -702,6 +731,8 @@ export function buildCourse(options: BuildCourseOptions = {}): CourseConfig {
     wingMark,
     gateLeft,
     gateRight,
+    innerGateLeft,
+    innerGateRight,
     finishPin: finishB,
     finishA,
     finishB,
@@ -766,6 +797,8 @@ export function getCourseClearancePoints(course: CourseConfig): Point2D[] {
   if (course.wingMark) addUnique(course.wingMark);
   if (course.gateLeft) addUnique(course.gateLeft);
   if (course.gateRight) addUnique(course.gateRight);
+  if (course.innerGateLeft) addUnique(course.innerGateLeft);
+  if (course.innerGateRight) addUnique(course.innerGateRight);
 
   const startCenter: Point2D = {
     x: (course.pinEnd.x + course.rcBoat.x) * 0.5,
@@ -800,6 +833,12 @@ export function getCourseClearancePoints(course: CourseConfig): Point2D[] {
   }
   if (course.gateRight) {
     sampleLeg(topDownOrigin, course.gateRight);
+  }
+  if (course.innerGateLeft) {
+    sampleLeg(topDownOrigin, course.innerGateLeft);
+  }
+  if (course.innerGateRight) {
+    sampleLeg(topDownOrigin, course.innerGateRight);
   }
 
   sampleLeg(course.finishA, course.finishB);
@@ -879,6 +918,8 @@ export function getDistanceToStartLine(
 
 /**
  * Computes a monotonic course progress score for ranking all boats accurately across any format & axis.
+ * Uses `legIndex * 2000 - distToCurrentLegTarget` so boats on a later lap always rank ahead of boats
+ * still on an earlier lap.
  */
 export function getBoatCourseScore(
   boat: BoatState,
@@ -895,98 +936,41 @@ export function getBoatCourseScore(
     if (boat.isOcs) {
       return -10000 - Math.abs(dtl);
     }
-    return clamp(-dtl, -9000, 9000);
+    return clamp(-dtl, -1999, 1999);
   }
 
   const step = course.steps[boat.leg - 1];
   if (!step) return 0;
 
-  const axisRad = degToRad(course.axisDeg);
-  const ax = Math.sin(axisRad);
-  const ay = Math.cos(axisRad);
-  const startCenterX = (course.pinEnd.x + course.rcBoat.x) * 0.5;
-  const startCenterY = (course.pinEnd.y + course.rcBoat.y) * 0.5;
-  const baseScore = boat.leg * 10000;
+  const baseScore = boat.leg * 2000;
+  let distToTarget = 0;
 
-  if (step.kind === 'UPWIND_MARK' && step.target) {
-    const upProj = (boat.x - startCenterX) * ax + (boat.y - startCenterY) * ay;
-    const distTgt = dist2D(boat.x, boat.y, step.target.x, step.target.y);
-    return (
-      baseScore +
-      clamp(1000 + upProj, 0, 7900) +
-      clamp(4000 - distTgt, 0, 4000) * 1e-4
-    );
-  }
-
-  if (step.kind === 'OFFSET_MARK' && step.target) {
-    const distOff = dist2D(boat.x, boat.y, step.target.x, step.target.y);
-    return baseScore + clamp(4000 - distOff, 0, 7900);
-  }
-
-  if (step.kind === 'REACH_MARK' && step.target) {
-    const rdx = step.target.x - course.mark1.x;
-    const rdy = step.target.y - course.mark1.y;
-    const rlen = Math.hypot(rdx, rdy) || 1;
-    const reachProj =
-      ((boat.x - course.mark1.x) * rdx + (boat.y - course.mark1.y) * rdy) / rlen;
-    const distReach = dist2D(boat.x, boat.y, step.target.x, step.target.y);
-    return (
-      baseScore +
-      clamp(500 + reachProj, 0, 7900) +
-      clamp(4000 - distReach, 0, 4000) * 1e-4
-    );
-  }
-
-  if (step.kind === 'GATE' && step.gateLeft && step.gateRight) {
-    const gateTarget = boat.gateChoice === 'L' ? step.gateLeft : step.gateRight;
-    const distGate = dist2D(boat.x, boat.y, gateTarget.x, gateTarget.y);
-    const downFromMark1 = -(
-      (boat.x - course.mark1.x) * ax +
-      (boat.y - course.mark1.y) * ay
-    );
-    return (
-      baseScore +
-      clamp(500 + downFromMark1, 0, 7900) +
-      clamp(4000 - distGate, 0, 4000) * 1e-4
-    );
-  }
-
-  if (step.kind === 'FINISH_LINE' && step.finishA && step.finishB) {
+  if (
+    (step.kind === 'UPWIND_MARK' ||
+      step.kind === 'OFFSET_MARK' ||
+      step.kind === 'REACH_MARK') &&
+    step.target
+  ) {
+    distToTarget = dist2D(boat.x, boat.y, step.target.x, step.target.y);
+  } else if (step.kind === 'GATE' && step.gateLeft && step.gateRight) {
+    if (step.requiredGateMark === 'R') {
+      distToTarget = dist2D(boat.x, boat.y, step.gateRight.x, step.gateRight.y);
+    } else if (step.requiredGateMark === 'L') {
+      distToTarget = dist2D(boat.x, boat.y, step.gateLeft.x, step.gateLeft.y);
+    } else {
+      distToTarget = Math.min(
+        dist2D(boat.x, boat.y, step.gateLeft.x, step.gateLeft.y),
+        dist2D(boat.x, boat.y, step.gateRight.x, step.gateRight.y)
+      );
+    }
+  } else if (step.kind === 'FINISH_LINE' && step.finishA && step.finishB) {
     const finCenterX = (step.finishA.x + step.finishB.x) * 0.5;
     const finCenterY = (step.finishA.y + step.finishB.y) * 0.5;
-    const distFin = dist2D(boat.x, boat.y, finCenterX, finCenterY);
-    if (step.finishDir === 'UPWIND') {
-      const upProj = (boat.x - startCenterX) * ax + (boat.y - startCenterY) * ay;
-      return (
-        baseScore +
-        clamp(1000 + upProj, 0, 7900) +
-        clamp(4000 - distFin, 0, 4000) * 1e-4
-      );
-    }
-    if (step.finishDir === 'DOWNWIND') {
-      const downFromMark1 = -(
-        (boat.x - course.mark1.x) * ax +
-        (boat.y - course.mark1.y) * ay
-      );
-      return (
-        baseScore +
-        clamp(500 + downFromMark1, 0, 7900) +
-        clamp(4000 - distFin, 0, 4000) * 1e-4
-      );
-    }
-    // REACH_EAST finish
-    const reachRad = degToRad(course.axisDeg + 90);
-    const rx = Math.sin(reachRad);
-    const ry = Math.cos(reachRad);
-    const reachProj = (boat.x - startCenterX) * rx + (boat.y - startCenterY) * ry;
-    return (
-      baseScore +
-      clamp(2000 + reachProj, 0, 7900) +
-      clamp(4000 - distFin, 0, 4000) * 1e-4
-    );
+    distToTarget = dist2D(boat.x, boat.y, finCenterX, finCenterY);
   }
 
-  return baseScore;
+  // Clamp distToTarget below 2000 so legIndex * 2000 strictly dominates across laps
+  return baseScore - clamp(distToTarget, 0, 1999);
 }
 
 /**

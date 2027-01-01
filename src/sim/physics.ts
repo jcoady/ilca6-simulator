@@ -479,26 +479,37 @@ export function stepPlayerBoat(
         const gRC = worldToCourse(activeStep.gateRight.x, activeStep.gateRight.y, course.axisDeg);
         const dL = dist2D(nextC.x, nextC.y, gLC.x, gLC.y);
         const dR = dist2D(nextC.x, nextC.y, gRC.x, gRC.y);
+        const reqGate = activeStep.requiredGateMark;
+        const nextStep = course.steps[leg];
+        const isReachFinishNext =
+          nextStep?.kind === 'FINISH_LINE' && nextStep.finishDir === 'REACH_EAST';
 
         if (prevC.y > gLC.y - 1.5 && nextC.y <= gLC.y - 1.5) {
           if (nextC.x >= gLC.x - 1.5 && nextC.x <= gRC.x + 1.5) {
             markApexCleared = true;
             wrongSideMark = false;
-            gateChoice = dL <= dR ? 'L' : 'R';
+            gateChoice = reqGate ?? (dL <= dR ? 'L' : 'R');
           } else if (dL <= 24 || dR <= 24) {
             wrongSideMark = true;
             roundingFeedback = {
               type: 'WRONG_SIDE',
-              message: 'WRONG SIDE · ENTER THROUGH GATE',
+              message:
+                reqGate === 'R'
+                  ? 'WRONG SIDE · ROUND 3P TO PORT'
+                  : 'WRONG SIDE · ENTER THROUGH GATE',
               expiresAt: t + 3.2,
             };
           }
         }
 
         if (markApexCleared) {
-          gateChoice = dL <= dR ? 'L' : 'R';
+          gateChoice = reqGate ?? (dL <= dR ? 'L' : 'R');
+          const exitYOk = isReachFinishNext
+            ? nextC.y >= gRC.y - 8.0
+            : nextC.y >= gRC.y + 1.0;
           if (
             gateChoice === 'L' &&
+            reqGate !== 'R' &&
             nextC.x <= gLC.x - 1.5 &&
             nextC.y >= gLC.y + 1.0 &&
             dL <= 30
@@ -513,16 +524,17 @@ export function stepPlayerBoat(
             };
           } else if (
             gateChoice === 'R' &&
+            reqGate !== 'L' &&
             nextC.x >= gRC.x + 1.5 &&
-            nextC.y >= gRC.y + 1.0 &&
-            dR <= 30
+            exitYOk &&
+            dR <= 34
           ) {
             leg += 1;
             markApexCleared = false;
             wrongSideMark = false;
             roundingFeedback = {
               type: 'ROUNDED',
-              message: 'ROUNDED GATE R',
+              message: reqGate === 'R' ? 'ROUNDED 3P' : 'ROUNDED GATE R',
               expiresAt: t + 3.2,
             };
           }

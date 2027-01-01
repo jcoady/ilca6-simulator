@@ -36,8 +36,9 @@ export interface CourseStep {
   kind: CourseStepKind;
   label: string;
   target?: Point2D; // Primary mark for UPWIND_MARK / OFFSET_MARK / REACH_MARK
-  gateLeft?: Point2D; // Left gate mark for GATE
-  gateRight?: Point2D; // Right gate mark for GATE
+  gateLeft?: Point2D; // Left gate mark for GATE (e.g. 4s / 3s)
+  gateRight?: Point2D; // Right gate mark for GATE (e.g. 4p / 3p)
+  requiredGateMark?: 'L' | 'R'; // Forces rounding a specific gate mark (e.g. 3p before reach finish)
   finishA?: Point2D; // Finish line end A
   finishB?: Point2D; // Finish line end B
   finishDir?: FinishDirection;
@@ -126,6 +127,8 @@ export interface CourseConfig {
   wingMark: Point2D | null; // Triangle wing/gybe mark
   gateLeft: Point2D | null;
   gateRight: Point2D | null;
+  innerGateLeft?: Point2D | null; // Inner Trapezoid Gate 4s (port side of inner beat)
+  innerGateRight?: Point2D | null; // Inner Trapezoid Gate 4p (starboard side of inner beat)
   finishPin: Point2D; // Secondary finish mark (Finish line is finishA <-> finishB)
   finishA: Point2D;
   finishB: Point2D;

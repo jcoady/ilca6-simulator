@@ -402,9 +402,10 @@ export default function App() {
           const midT = curT + subDt * 0.5;
           const wind = getWindAt(midT, curWeather);
           const ghostsAtMid = getGhostStatesAt(curFleet, midT, curCourse.simEndTime);
-          const ghostCones: DirtyAirCone[] = ghostsAtMid.map((g) =>
-            computeDirtyAirCone(g, wind)
-          );
+          const finishLeg = curCourse.steps.length + 1;
+          const ghostCones: DirtyAirCone[] = ghostsAtMid
+            .filter((g) => g.finishedAt === null && g.leg < finishLeg)
+            .map((g) => computeDirtyAirCone(g, wind));
 
           const triggerTack = tackTriggerRef.current;
           tackTriggerRef.current = false;

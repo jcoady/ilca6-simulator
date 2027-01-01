@@ -614,12 +614,13 @@ export function generateGhostFleet(
           activeStep.gateLeft &&
           activeStep.gateRight
         ) {
-          const gatePt = a.gateChoice === 'L' ? activeStep.gateLeft : activeStep.gateRight;
+          const chosenGate = activeStep.requiredGateMark ?? a.gateChoice;
+          const gatePt = chosenGate === 'L' ? activeStep.gateLeft : activeStep.gateRight;
           const dGate = dist2D(a.x, a.y, gatePt.x, gatePt.y);
 
           if (dGate <= 22 || a.markApexCleared) {
             nearMarkArcClamp = true;
-            const dir = a.gateChoice === 'L' ? 'STARBOARD' : 'PORT';
+            const dir = chosenGate === 'L' ? 'STARBOARD' : 'PORT';
             const arcHdg = computeTangentialRoundingHeading(
               a.x,
               a.y,
@@ -631,7 +632,7 @@ export function generateGhostFleet(
           } else {
             const gateC = worldToCourse(gatePt.x, gatePt.y, course.axisDeg);
             const entryX =
-              a.gateChoice === 'L'
+              chosenGate === 'L'
                 ? gateC.x + a.roundingRadius
                 : gateC.x - a.roundingRadius;
             const entryWorld = courseToWorld(entryX, gateC.y + 4, course.axisDeg);
@@ -705,9 +706,118 @@ export function generateGhostFleet(
           }
         }
       } else {
-        // Finished: coast gently
-        desiredHdg = normalize360(wind.twd - 75);
-        throttle = 0.4;
+        const isTrapezoid =
+          course.format === 'I2' ||
+          course.format === 'I3' ||
+          course.format === 'O2';
+        if (isTrapezoid) {
+          // Assigned holding spot 35m-75m to leeward/behind the Start Line, spread across 15%-85% of line width
+          const lineDx = course.rcBoat.x - course.pinEnd.x;
+          const lineDy = course.rcBoat.y - course.pinEnd.y;
+          const lineLen = Math.max(1, Math.hypot(lineDx, lineDy));
+          const fracAlong = 0.15 + ((i % Math.max(1, agents.length)) / Math.max(1, agents.length - 1)) * 0.7;
+          const leewardDist = 35 + ((i * 17) % 41);
+          const behindX = lineDy / lineLen;
+          const behindY = -lineDx / lineLen;
+          const holdSpot: Point2D = {
+            x: course.pinEnd.x + lineDx * fracAlong + behindX * leewardDist,
+            y: course.pinEnd.y + lineDy * fracAlong + behindY * leewardDist,
+          };
+
+          const distToHold = dist2D(a.x, a.y, holdSpot.x, holdSpot.y);
+          if (distToHold <= 15) {
+            // Arrived in Starting Area holding spot: turn head-to-wind and luff gently (~0.8-1.2 kts)
+            desiredHdg = normalize360(wind.twd);
+            throttle = 0.18;
+          } else {
+            const waterMpsApprox = Math.max(1.5, a.waterSpeed * KTS_TO_MPS);
+            let navTarget = holdSpot;
+
+            // Avoid cutting back across the Finish line segment (finishA <-> finishB)
+            const fAx = course.finishA.x;
+            const fAy = course.finishA.y;
+            const fBx = course.finishB.x;
+            const fBy = course.finishB.y;
+            const fDx = fBx - fAx;
+            const fDy = fBy - fAy;
+            const fLenSq = fDx * fDx + fDy * fDy;
+            if (fLenSq > 1) {
+              // Closest point on finish segment to boat
+              const tSeg = clamp(
+                ((a.x - fAx) * fDx + (a.y - fAy) * fDy) / fLenSq,
+                0,
+                1
+              );
+              const closestFx = fAx + tSeg * fDx;
+              const closestFy = fAy + tSeg * fDy;
+              const distToFinishSeg = dist2D(a.x, a.y, closestFx, closestFy);
+
+              // Check if straight path to holdSpot crosses near the finish line segment
+              const sDx = holdSpot.x - a.x;
+              const sDy = holdSpot.y - a.y;
+              const sLen = Math.hypot(sDx, sDy);
+              if (sLen > 1 && distToFinishSeg < 120) {
+                const denom = sDx * fDy - sDy * fDx;
+                let crossesFinish = false;
+                if (Math.abs(denom) > 1e-4) {
+                  const u = ((fAx - a.x) * fDy - (fAy - a.y) * fDx) / denom;
+                  const v = ((fAx - a.x) * sDy - (fAy - a.y) * sDx) / denom;
+                  if (u > 0 && u < 1 && v >= -0.1 && v <= 1.1) {
+                    crossesFinish = true;
+                  }
+                }
+                if (crossesFinish || distToFinishSeg < 22) {
+                  // Route cleanly around the leeward (finishB) end of the finish line
+                  const fLen = Math.sqrt(fLenSq);
+                  const leewardDirX = fDx / fLen;
+                  const leewardDirY = fDy / fLen;
+                  navTarget = {
+                    x: fBx + leewardDirX * 28 + behindX * 18,
+                    y: fBy + leewardDirY * 28 + behindY * 18,
+                  };
+                }
+              }
+            }
+
+            let rawBrg = bearingDeg(a.x, a.y, navTarget.x, navTarget.y);
+
+            // Smooth buoy collision avoidance against all course marks
+            const marks: Point2D[] = [
+              course.pinEnd,
+              course.rcBoat,
+              course.mark1,
+              course.finishA,
+              course.finishB,
+            ];
+            if (course.offsetMark) marks.push(course.offsetMark);
+            if (course.mark2) marks.push(course.mark2);
+            if (course.wingMark) marks.push(course.wingMark);
+            if (course.gateLeft) marks.push(course.gateLeft);
+            if (course.gateRight) marks.push(course.gateRight);
+
+            for (let mIdx = 0; mIdx < marks.length; mIdx++) {
+              const mk = marks[mIdx];
+              const dm = dist2D(a.x, a.y, mk.x, mk.y);
+              if (dm < 20) {
+                const awayBrg = bearingDeg(mk.x, mk.y, a.x, a.y);
+                const tangBrg = normalize360(awayBrg + 65);
+                rawBrg = lerpAngle(rawBrg, tangBrg, clamp((20 - dm) / 12, 0.25, 0.85));
+              }
+            }
+
+            desiredHdg = compensateHeadingForCurrent(
+              rawBrg,
+              waterMpsApprox,
+              curVec,
+              18
+            );
+            throttle = 0.75;
+          }
+        } else {
+          // Finished on non-trapezoid courses: coast gently
+          desiredHdg = normalize360(wind.twd - 75);
+          throttle = 0.4;
+        }
       }
 
       // Smooth steering
@@ -728,7 +838,15 @@ export function generateGhostFleet(
         getIlca6PolarSpeed(absTwa, wind.tws) * a.speedFactor * throttle;
       targetWaterSpeed *= 1 - Math.min(0.30, Math.abs(a.turnRate) * 0.0042);
 
-      a.inDirtyAir = t >= 0 ? checkDirtyAirForBoat(a.x, a.y, a.id, cones) : false;
+      // Gentle ~0.8-1.2 kts luffing drift when holding head-to-wind in starting area after finish
+      if (a.leg >= finishLeg && throttle <= 0.2) {
+        targetWaterSpeed = clamp(0.95 + (i % 5) * 0.05, 0.8, 1.2);
+      }
+
+      a.inDirtyAir =
+        t >= 0 && a.leg < finishLeg
+          ? checkDirtyAirForBoat(a.x, a.y, a.id, cones)
+          : false;
       if (a.inDirtyAir) {
         targetWaterSpeed *= 1 - (1 - DIRTY_AIR_PENALTY) * 0.75;
       }
@@ -774,6 +892,10 @@ export function generateGhostFleet(
           if (a.markApexCleared && nextC.x <= tgtC.x - 1.5) {
             a.leg += 1;
             a.markApexCleared = false;
+            const nextStep = course.steps[a.leg - 1];
+            if (nextStep?.kind === 'GATE' && nextStep.requiredGateMark) {
+              a.gateChoice = nextStep.requiredGateMark;
+            }
           }
         } else if (activeStep.kind === 'OFFSET_MARK' && activeStep.target) {
           const tgtC = worldToCourse(activeStep.target.x, activeStep.target.y, course.axisDeg);
@@ -806,6 +928,10 @@ export function generateGhostFleet(
           if (a.markApexCleared && nextC.y <= tgtC.y - 2.0) {
             a.leg += 1;
             a.markApexCleared = false;
+            const nextStep = course.steps[a.leg - 1];
+            if (nextStep?.kind === 'GATE' && nextStep.requiredGateMark) {
+              a.gateChoice = nextStep.requiredGateMark;
+            }
             a.tackSign = a.gateChoice === 'L' ? 1 : -1;
             a.tackCooldown = 12;
           }
@@ -814,9 +940,13 @@ export function generateGhostFleet(
           activeStep.gateLeft &&
           activeStep.gateRight
         ) {
+          const chosenGate = activeStep.requiredGateMark ?? a.gateChoice;
           const gLC = worldToCourse(activeStep.gateLeft.x, activeStep.gateLeft.y, course.axisDeg);
           const gRC = worldToCourse(activeStep.gateRight.x, activeStep.gateRight.y, course.axisDeg);
-          const gatePtC = a.gateChoice === 'L' ? gLC : gRC;
+          const gatePtC = chosenGate === 'L' ? gLC : gRC;
+          const nextStep = course.steps[a.leg];
+          const isReachFinishNext =
+            nextStep?.kind === 'FINISH_LINE' && nextStep.finishDir === 'REACH_EAST';
 
           if (prevC.y > gatePtC.y - 1.5 && nextC.y <= gatePtC.y - 1.5) {
             if (nextC.x >= gLC.x - 1.5 && nextC.x <= gRC.x + 1.5) {
@@ -825,13 +955,16 @@ export function generateGhostFleet(
           }
           if (a.markApexCleared) {
             const passedOutside =
-              a.gateChoice === 'L'
+              chosenGate === 'L'
                 ? nextC.x <= gatePtC.x - 1.5
                 : nextC.x >= gatePtC.x + 1.5;
-            if (passedOutside && nextC.y >= gatePtC.y + 0.5) {
+            const exitYOk = isReachFinishNext
+              ? nextC.y >= gatePtC.y - 6.0
+              : nextC.y >= gatePtC.y + 0.5;
+            if (passedOutside && exitYOk) {
               a.leg += 1;
               a.markApexCleared = false;
-              a.tackSign = a.gateChoice === 'L' ? -1 : 1;
+              a.tackSign = chosenGate === 'L' ? -1 : 1;
               a.tackCooldown = 12;
             }
           }

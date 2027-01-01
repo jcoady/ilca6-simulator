@@ -814,15 +814,29 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
     // 6. Yellow Drift Circles around Marks / Pin / RC Boat + Course Marks
     drawCourseMarksAndDriftCircles(ctx, s.course, s.wind, proj, cam.zoom);
 
-    // 7. Dirty Air Cones (if toggled ON)
-    const ghostCones: DirtyAirCone[] = s.ghosts.map((g) => computeDirtyAirCone(g, s.wind));
+    // 7. Dirty Air Cones (if toggled ON) — disabled on boats that have already finished
+    const finishLeg = s.course.steps.length + 1;
+    const ghostCones: DirtyAirCone[] = s.ghosts
+      .filter((g) => g.finishedAt === null && g.leg < finishLeg)
+      .map((g) => computeDirtyAirCone(g, s.wind));
     if (s.toggles.dirtyAirCones) {
       drawDirtyAirCones(ctx, ghostCones, s.player, proj, cam.zoom);
     }
 
-    // 8. Fading Wake Trails (Ghosts + Player)
+    // 8. Fading Wake Trails (Ghosts + Player) — hide/dim finished boats once in starting area
+    const startCenterX = (s.course.pinEnd.x + s.course.rcBoat.x) * 0.5;
+    const startCenterY = (s.course.pinEnd.y + s.course.rcBoat.y) * 0.5;
     for (let i = 0; i < s.ghostTrails.length; i++) {
-      drawWakeTrail(ctx, s.ghostTrails[i], proj, 'rgba(148, 197, 255, 0.34)', 1.5);
+      const g = s.ghosts[i];
+      if (g && (g.finishedAt !== null || g.leg >= finishLeg)) {
+        const distToStart = Math.hypot(g.x - startCenterX, g.y - startCenterY);
+        if (distToStart <= Math.max(110, s.course.lineLength * 0.65) && g.speed <= 2.0) {
+          continue;
+        }
+        drawWakeTrail(ctx, s.ghostTrails[i], proj, 'rgba(148, 197, 255, 0.16)', 1.1);
+      } else {
+        drawWakeTrail(ctx, s.ghostTrails[i], proj, 'rgba(148, 197, 255, 0.34)', 1.5);
+      }
     }
     drawWakeTrail(ctx, s.player.trail, proj, 'rgba(34, 211, 238, 0.65)', 2.2);
 
@@ -985,6 +999,8 @@ export const RegattaCanvas = forwardRef<RegattaCanvasHandle, RegattaCanvasProps>
       if (c.wingMark) pts.push(c.wingMark);
       if (c.gateLeft) pts.push(c.gateLeft);
       if (c.gateRight) pts.push(c.gateRight);
+      if (c.innerGateLeft) pts.push(c.innerGateLeft);
+      if (c.innerGateRight) pts.push(c.innerGateRight);
       let minX = Infinity;
       let maxX = -Infinity;
       let minY = Infinity;
@@ -1962,26 +1978,32 @@ function drawLaylinesAndLadder(
     'rgba(248, 113, 113, 0.28)'
   );
 
-  // Downwind laylines upward from Leeward Gate if active
-  if (course.gateLeft && course.gateRight) {
-    const leadStep = course.steps[leadBoat.leg - 1];
-    const playerStep = course.steps[player.leg - 1];
-    if (leadStep?.kind === 'GATE' || playerStep?.kind === 'GATE') {
-      drawRay(
-        course.gateLeft.x,
-        course.gateLeft.y,
-        wind.twd - optDown + 180,
-        course.beatLength,
-        'rgba(56, 189, 248, 0.22)'
-      );
-      drawRay(
-        course.gateRight.x,
-        course.gateRight.y,
-        wind.twd + optDown + 180,
-        course.beatLength,
-        'rgba(56, 189, 248, 0.22)'
-      );
-    }
+  // Downwind laylines upward from active Leeward Gate if active
+  const leadStep = leadBoat.leg > 0 ? course.steps[leadBoat.leg - 1] : undefined;
+  const playerStep = player.leg > 0 ? course.steps[player.leg - 1] : undefined;
+  const activeGateStep =
+    leadStep?.kind === 'GATE'
+      ? leadStep
+      : playerStep?.kind === 'GATE'
+      ? playerStep
+      : undefined;
+  const activeGateL = activeGateStep?.gateLeft ?? course.gateLeft;
+  const activeGateR = activeGateStep?.gateRight ?? course.gateRight;
+  if (activeGateStep && activeGateL && activeGateR) {
+    drawRay(
+      activeGateL.x,
+      activeGateL.y,
+      wind.twd - optDown + 180,
+      course.beatLength,
+      'rgba(56, 189, 248, 0.22)'
+    );
+    drawRay(
+      activeGateR.x,
+      activeGateR.y,
+      wind.twd + optDown + 180,
+      course.beatLength,
+      'rgba(56, 189, 248, 0.22)'
+    );
   }
 
   // Perpendicular white course-axis ladder rungs every 200m upwind from the start line (⊥ Start)
@@ -2384,11 +2406,29 @@ function drawCourseMarksAndDriftCircles(
   if (course.wingMark) {
     drawBuoy(course.wingMark.x, course.wingMark.y, 'WING', '#facc15');
   }
+  const isTrapFormat =
+    course.format === 'I2' || course.format === 'I3' || course.format === 'O2';
   if (course.gateLeft) {
-    drawBuoy(course.gateLeft.x, course.gateLeft.y, 'GATE L', '#facc15');
+    drawBuoy(
+      course.gateLeft.x,
+      course.gateLeft.y,
+      isTrapFormat ? 'GATE 3S' : 'GATE L',
+      '#facc15'
+    );
   }
   if (course.gateRight) {
-    drawBuoy(course.gateRight.x, course.gateRight.y, 'GATE R', '#facc15');
+    drawBuoy(
+      course.gateRight.x,
+      course.gateRight.y,
+      isTrapFormat ? 'GATE 3P' : 'GATE R',
+      '#facc15'
+    );
+  }
+  if (course.innerGateLeft) {
+    drawBuoy(course.innerGateLeft.x, course.innerGateLeft.y, 'GATE 4S', '#facc15');
+  }
+  if (course.innerGateRight) {
+    drawBuoy(course.innerGateRight.x, course.innerGateRight.y, 'GATE 4P', '#facc15');
   }
 
   // Finish buoys (Robotic Pink mark for Vilamoura 2026 Youth Worlds SI Addendum 7)
